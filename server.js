@@ -11,7 +11,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '2.0.2';
+const VERSION = '2.0.3';
 const PORT = process.env.PORT || 8080;
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 const MASTER_KEY = process.env.MASTER_KEY || '';
@@ -20,9 +20,9 @@ const MIN_PROFIT_PCT = Number(process.env.MIN_PROFIT_PCT ?? 0.15);   // lucro l�
 const MAX_ORDER_QUOTE = Number(process.env.MAX_ORDER_QUOTE ?? 200);  // valor máximo por operação (na moeda de cotação)
 const DEFAULT_AMOUNT = Number(process.env.DEFAULT_AMOUNT ?? 50);     // quantidade base sugerida por oportunidade
 const MAX_ATTEMPTS = Number(process.env.MAX_ATTEMPTS ?? 3);
-const SYMBOLS = (process.env.SYMBOLS || 'USDC/USDT,FDUSD/USDT,USDE/USDT,TUSD/USDT,PYUSD/USDT,USD1/USDT,DAI/USDT,USDD/USDT,RLUSD/USDT,USDP/USDT,USDS/USDT,FDUSD/USDC,USDE/USDC,USD1/USDC,PYUSD/USDC').split(',').map(s => s.trim()).filter(Boolean);
+const SYMBOLS = (process.env.SYMBOLS || 'USDC/USDT').split(',').map(s => s.trim()).filter(Boolean);
 const EXCHANGES = (process.env.EXCHANGES || 'binance,bybit,okx,kucoin,bitget,mexc,gate').split(',').map(s => s.trim()).filter(Boolean);
-const FIAT_SYMBOLS = (process.env.FIAT_SYMBOLS || 'USDT/BRL,USDT/EUR,USDT/TRY').split(',').map(s => s.trim()).filter(Boolean);
+const FIAT_SYMBOLS = (process.env.FIAT_SYMBOLS || 'USDT/BRL').split(',').map(s => s.trim()).filter(Boolean);
 const COINS = [...new Set(SYMBOLS.flatMap(s => s.split('/')))];
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim());
 
@@ -511,7 +511,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // ---------- 1.11.0: ROTAS TRIANGULARES NA MESMA CORRETORA ----------
 // USDT → X → USDC → USDT (ou o inverso), tudo dentro de uma corretora: sem transferências e sem precisar de saldo
 // noutras corretoras. Com stablecoins de taxa 0% (Binance, MEXC, Bitget) pequenas diferenças de preço viram lucro.
-const TRI_ENABLED = String(process.env.TRI_ENABLED ?? 'true').toLowerCase() !== 'false';
+const TRI_ENABLED = String(process.env.TRI_ENABLED ?? 'false').toLowerCase() !== 'false';
 async function triQuote(id, X, amount) {
   const ex = client(id), sXT = X + '/USDT', sXC = X + '/USDC', sCT = 'USDC/USDT';
   const [bXT, bXC, bCT] = await Promise.all([bookOf(id, sXT), bookOf(id, sXC), bookOf(id, sCT)]);

@@ -11,7 +11,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '2.0.1';
+const VERSION = '2.0.2';
 const PORT = process.env.PORT || 8080;
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 const MASTER_KEY = process.env.MASTER_KEY || '';
@@ -1761,6 +1761,8 @@ app.get('/ping', (req, res) => res.type('text').send('JET7 server ' + VERSION));
 const FIAT_ENABLED = String(process.env.FIAT_ENABLED ?? 'true').toLowerCase() !== 'false';
 const FIAT_BANK_FEE_PCT = Number(process.env.FIAT_BANK_FEE_PCT ?? 0);
 const FIAT_SCAN_SEC = Number(process.env.FIAT_SCAN_SEC ?? 60);
+// 2.0.2: corretoras excluídas por par fiat (livro fino / fiat sem levantamento). Formato: 'USDT/BRL:mexc,USDT/EUR:x'
+const FIAT_EXCLUDE = new Set((process.env.FIAT_EXCLUDE ?? 'USDT/BRL:mexc').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
 let fiatCache = { at: 0, list: [], support: {} };
 const fiatRepeat = new Map();
 async function quoteFiat(a, b, symbol, usdt) {
@@ -1783,7 +1785,7 @@ async function quoteFiat(a, b, symbol, usdt) {
 async function scanFiat(usdt) {
   const list = [], support = {};
   for (const symbol of FIAT_SYMBOLS) {
-    const ids = []; for (const id of EXCHANGES) if (await supports(id, symbol)) ids.push(id);
+    const ids = []; for (const id of EXCHANGES) if (!FIAT_EXCLUDE.has((symbol + ':' + id).toLowerCase()) && await supports(id, symbol)) ids.push(id);
     support[symbol] = ids;
     const pairs = []; for (const a of ids) for (const b of ids) if (a !== b) pairs.push([a, b]);
     const qs = await Promise.all(pairs.map(([a, b]) => quoteFiat(a, b, symbol, usdt).catch(() => null)));

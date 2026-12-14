@@ -11,7 +11,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '2.0.3';
+const VERSION = '2.0.4';
 const PORT = process.env.PORT || 8080;
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 const MASTER_KEY = process.env.MASTER_KEY || '';
@@ -183,7 +183,12 @@ async function _refreshFees(id) {
     accountFees[id] = { at: Date.now(), fees: accountFees[id]?.fees || {}, makers: accountFees[id]?.makers || {}, error: e.message.slice(0, 160) };
   }
 }
+// taxas fixas por corretora/par (ex.: OKX Brasil cobra 0,40% taker em pares BRL). Formato: corretora:PAR:taxa,...
+const FEE_OVERRIDES = Object.fromEntries(String(process.env.FEE_OVERRIDES ?? 'okx:USDT/BRL:0.004').split(',').map(x => x.trim()).filter(Boolean)
+  .map(x => { const p = x.split(':'); return [p[0] + '|' + p[1], Number(p[2])]; }).filter(([, v]) => Number.isFinite(v)));
 function takerFee(ex, symbol) {
+  const ov = FEE_OVERRIDES[ex.id + '|' + symbol];
+  if (typeof ov === 'number') return ov;
   const m = ex.markets && ex.markets[symbol];
   const real = accountFees[ex.id]?.fees?.[symbol];
   const base = typeof real === 'number' ? Math.abs(real) : (m && typeof m.taker === 'number' ? m.taker : 0.001);

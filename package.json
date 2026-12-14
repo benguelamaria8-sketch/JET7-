@@ -1,11 +1,15 @@
 {
   "name": "jet7-server",
-  "version": "2.0.0",
-  "description": "JET7 2.0 — arbitragem de stablecoins (DRY_RUN por defeito), página PWA integrada e Postgres opcional",
+  "version": "2.1.0",
+  "description": "JET7 2.1 — arbitragem CEX de stablecoins (DRY_RUN por defeito, modo LIVE-DEMO com capital virtual), página PWA integrada e Postgres opcional",
   "main": "server.js",
   "scripts": {
     "start": "MALLOC_ARENA_MAX=2 node --max-old-space-size=300 --max-semi-space-size=4 --expose-gc server.js",
-    "gerar-chaves": "node gerar-chaves.js"
+    "gerar-chaves": "node gerar-chaves.js",
+    "test": "node --test jet7.test.js jet7-smoke.test.js jet7-ui.test.js",
+    "test:unit": "node --test jet7.test.js",
+    "test:live": "node --test jet7-live.test.js",
+    "check": "node --check server.js && node --check storage-pg.js && node --check jet7-core.js && node --check jet7-risk.js && node --check jet7-guard.js"
   },
   "keywords": [],
   "author": "",

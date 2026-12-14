@@ -764,6 +764,25 @@
         .x-b { color: #000 !important; border-color: #999 !important; }
       }
       @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+      /* 2.1.0: etiquetas de origem dos números e painel de estado */
+      .x-bd { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--line2); border-radius: 999px; font: 700 10px/1 var(--mono); letter-spacing: 0.08em; white-space: nowrap; vertical-align: middle; color: var(--ink3); }
+      .x-bd--real { color: var(--gr); border-color: #1d4f33; background: #0b2416; }
+      .x-bd--sim { color: #f5b942; border-color: #6b5420; background: #1a1406; }
+      .x-bd--na { color: var(--ink3); border-color: #3a3a3a; background: var(--card2); }
+      .x-bd--old { color: var(--or); border-color: #7a3b17; background: #190d06; }
+      .x-est { display: flex; flex-direction: column; gap: 12px; }
+      .x-est .x-row { flex-wrap: wrap; gap: 8px; }
+      .x-mds { display: inline-flex; flex-wrap: wrap; border: 1px solid var(--line2); border-radius: 12px; padding: 3px; gap: 3px; background: var(--card2); }
+      .x-mds button { min-height: 40px; padding: 0 12px; border: 1px solid transparent; border-radius: 9px; background: transparent; color: var(--ink3); font: 700 12px/1 var(--mono); letter-spacing: 0.08em; cursor: pointer; }
+      .x-mds button[aria-pressed="true"] { color: #f5b942; border-color: #6b5420; background: #1a1406; }
+      .x-mds button[data-m="LIVE"][aria-pressed="true"] { color: #ff6b6b; border-color: #5a2020; }
+      .x-mds button[disabled] { opacity: 0.45; cursor: not-allowed; }
+      .x-ctl { display: flex; flex-wrap: wrap; gap: 8px; }
+      .x-al { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+      .x-al li { border: 1px solid var(--line2); border-radius: 10px; padding: 8px 10px; font-size: 13px; color: var(--ink2); }
+      .x-al li.critico { border-color: #5a2020; color: #ff9b9b; }
+      .x-al li.aviso { border-color: #7a3b17; color: #ffb58f; }
+      .x-kv4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
     </style>
   </head>
   <body>
@@ -787,6 +806,7 @@
               <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true"><path d="M2 4h14M2 9h14M2 14h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
             </button>
             <span class="x-pill x-pill--demo" id="conn" role="status">● DEMO</span>
+            <span class="x-bd x-bd--sim" id="bdMode" title="Origem dos números mostrados">SIMULADO</span>
             <span class="x-mini"><span class="lbl">Autobot</span><button class="x-sw x-sw--s" type="button" role="switch" aria-checked="false" id="botMini" aria-label="Autobot ligado/desligado"></button></span>
             <span class="tag tag--on mono" id="peg" title="Paridade USDT/USD">USDT/USD 0,9998</span>
             <span class="x-bellw">
@@ -832,6 +852,41 @@
           <div class="x-keys" id="keys"></div>
           <p class="sub">As chaves seguem para o servidor JET7, ficam guardadas encriptadas e nunca são mostradas. O token não é guardado.</p>
         </section>
+        <section id="estado" aria-labelledby="h-est">
+          <div class="shead"><h2 class="num" id="h-est"><i>00</i> estado do sistema</h2><span class="x-bd x-bd--na" data-bd="estado">INDISPONÍVEL</span></div>
+          <div class="card x-est">
+            <p class="sub" id="estOff">Ligue o servidor JET7 (botão REAL → Testar ligação) para ver o estado real das corretoras, o modo de execução e os alertas.</p>
+            <div id="estOn" hidden>
+              <div class="x-row"><span class="lbl">Modo de execução</span>
+                <div class="x-mds" id="modeSel" role="group" aria-label="Modo de execução no servidor">
+                  <button type="button" data-m="DEMO" aria-pressed="false">DEMO</button>
+                  <button type="button" data-m="PAPER" aria-pressed="false">PAPEL</button>
+                  <button type="button" data-m="LIVE_DEMO" aria-pressed="false">LIVE-DEMO</button>
+                  <button type="button" data-m="LIVE" aria-pressed="false" disabled title="Bloqueado: exige DRY_RUN=false e LIVE_ARMED=true no servidor">🔒 LIVE</button>
+                </div>
+                <span class="x-bd x-bd--sim" id="modeNote">SIMULADO · capital virtual</span>
+              </div>
+              <p class="sub" id="modeTxt"></p>
+              <div class="x-row"><span class="lbl">Autobot no servidor</span><span class="x-bd x-bd--na" id="abSt">—</span>
+                <div class="x-ctl" role="group" aria-label="Controlos do Autobot">
+                  <button class="btn btn--gr x-btn" type="button" id="abStart">▶ Iniciar</button>
+                  <button class="btn btn--ghost x-btn" type="button" id="abPause">⏸ Pausar</button>
+                  <button class="btn btn--ghost x-btn" type="button" id="abResume">⏯ Retomar</button>
+                  <button class="btn btn--ghost x-btn" type="button" id="abStop">■ Parar</button>
+                  <button class="btn x-btn" type="button" id="abEmg">⛔ Emergência</button>
+                </div>
+              </div>
+              <div class="x-kv4" id="estKpi"></div>
+              <p class="lbl">Capital virtual (LIVE-DEMO) <span class="x-bd x-bd--sim">SIMULADO</span></p>
+              <div class="x-tw"><table><thead><tr><th scope="col">Corretora</th><th scope="col" class="x-r">USDT</th><th scope="col" class="x-r">Outras moedas</th></tr></thead><tbody id="demoBody"></tbody></table></div>
+              <div class="x-row"><p class="sub" id="demoTxt"></p><button class="chip" type="button" id="demoSrvReset">Repor capital virtual</button></div>
+              <p class="lbl">Corretoras <span class="x-bd x-bd--real">REAL</span></p>
+              <div class="x-tw"><table><thead><tr><th scope="col">Corretora</th><th scope="col">Chaves</th><th scope="col">Estado</th><th scope="col">Disjuntor</th><th scope="col" class="x-r">Latência</th><th scope="col" class="x-r">Última cotação</th><th scope="col" class="x-r">Erros</th><th scope="col">Último erro</th></tr></thead><tbody id="exStBody"></tbody></table></div>
+              <div class="x-row"><p class="lbl">Alertas</p><button class="chip" type="button" id="alRefresh">Atualizar</button></div>
+              <ul class="x-al" id="alList"><li>Sem alertas.</li></ul>
+            </div>
+          </div>
+        </section>
         <div class="x-ban" id="depegBan" role="alert" hidden>⛔ Depeg detectado — Autobot pausado <span id="depegTx"></span><button class="chip" type="button" id="depegOff">Restaurar peg</button></div>
 
         <p class="ticker" id="ticker" aria-label="Melhor rota atual"></p>
@@ -839,7 +894,7 @@
         <section id="cotacoes" aria-labelledby="h-saldos">
           <div class="card x-tot" id="saldos">
             <div class="x-tot__l">
-              <h2 class="lbl" id="h-saldos">Total em conta</h2>
+              <h2 class="lbl" id="h-saldos">Total em conta <span class="x-bd x-bd--sim" data-bd="saldos">SIMULADO</span></h2>
               <b id="totBal">US$ 1.375,00</b>
               <p class="sub" id="totSub"></p>
             </div>
@@ -855,8 +910,8 @@
         <section id="pulso" aria-labelledby="h-pulse">
           <div class="shead">
             <div class="x-sh">
-              <h2 class="num" id="h-pulse"><i>01</i> usdc/usdt pulse</h2>
-              <p class="x-ssub">Stablecoin selecionada contra USDT · WS + RPC</p>
+              <h2 class="num" id="h-pulse"><i>01</i> usdc/usdt pulse <span class="x-bd x-bd--sim" data-bd="fixo-sim" title="Preços gerados na própria página para ilustração; as cotações reais estão em Oportunidades e no Estado do sistema">SIMULADO</span></h2>
+              <p class="x-ssub">Stablecoin selecionada contra USDT · ilustração (preços gerados na página)</p>
             </div>
             <div class="chips x-seg" id="asset" role="group" aria-label="Stablecoin contra USDT">
               <button class="chip" type="button" aria-pressed="true" data-asset="USDC">USDC</button>
@@ -871,7 +926,7 @@
         <section aria-labelledby="h-cex">
           <div class="shead">
             <div class="x-sh">
-              <h2 class="num" id="h-cex"><i aria-hidden="true"></i> corretoras</h2>
+              <h2 class="num" id="h-cex"><i aria-hidden="true"></i> corretoras <span class="x-bd x-bd--sim" data-bd="fixo-sim">SIMULADO</span></h2>
               <p class="x-ssub">Cotações spot · livro e últimos 60 ticks</p>
             </div>
           </div>
@@ -882,7 +937,7 @@
         <section id="monitor" aria-labelledby="h-mon">
           <div class="shead">
             <div class="x-sh">
-              <h2 class="num" id="h-mon"><i>02</i> monitor de preços</h2>
+              <h2 class="num" id="h-mon"><i>02</i> monitor de preços <span class="x-bd x-bd--sim" data-bd="fixo-sim">SIMULADO</span></h2>
               <p class="x-ssub">Uma linha por moeda · clique para ver a rota completa</p>
             </div>
             <span class="tag tag--on x-mtag"><span>●</span> <span><b id="monN">344</b> moedas monitoradas · ordem congelada há <b id="monAge">12</b>s</span></span>
@@ -914,13 +969,13 @@
 
         <section id="oportunidades" aria-labelledby="h-ops">
           <div class="shead">
-            <h2 class="num" id="h-ops"><i>03</i> oportunidades</h2>
+            <h2 class="num" id="h-ops"><i>03</i> oportunidades <span class="x-bd x-bd--sim" data-bd="ops">SIMULADO</span></h2>
             <div class="x-oph">
               <label class="x-ck x-chk"><input type="checkbox" id="opsInt" /> <span>Somente integradas</span></label>
               <span class="x-sel"><select id="opsEx" aria-label="Filtrar rotas por corretora"></select></span>
               <label class="fieldg x-simf"><span class="lbl">Simular (US$)</span><input type="number" id="sim" value="1000" min="10" step="10" /></label>
               <span class="tag" id="routeCount">8 de 63 rotas</span>
-              <span class="tag" title="As rotas em DEX são apenas observadas; o JET7 não executa operações em DEX.">DEX: só vigilância, sem execução</span>
+              <span class="tag" title="Só corretoras centralizadas (CEX)">Só CEX</span>
             </div>
           </div>
           <div class="ctl">
@@ -930,7 +985,7 @@
         </section>
 
         <section id="autobot" aria-labelledby="h-autobot">
-          <div class="shead"><h2 class="num" id="h-autobot"><i>04</i> modo autônomo</h2><span class="tag" id="botTag">● INATIVO</span></div>
+          <div class="shead"><h2 class="num" id="h-autobot"><i>04</i> modo autônomo <span class="x-bd x-bd--sim" data-bd="autobot">SIMULADO</span></h2><span class="tag" id="botTag">● INATIVO</span></div>
           <article class="card x-auto" id="botCard">
             <div class="x-auh">
               <div>
@@ -983,7 +1038,7 @@
           </div>
         </section>
         <section id="analytics" aria-labelledby="h-analytics">
-          <div class="shead"><h2 class="num" id="h-analytics"><i>05</i><span>sua <em>performance</em></span></h2>
+          <div class="shead"><h2 class="num" id="h-analytics"><i>05</i><span>sua <em>performance</em></span> <span class="x-bd x-bd--sim" data-bd="fixo-sim" title="Calculado com as operações da demonstração na página">SIMULADO</span></h2>
             <div class="chips x-seg" id="perChips" role="group" aria-label="Período"></div>
           </div>
           <div class="grid" id="kpis"></div>
@@ -995,11 +1050,11 @@
             <div class="x-row"><span class="lbl">Backtest</span>
               <div class="ctl"><div class="chips" id="btDays" role="group" aria-label="Janela do backtest"></div><button class="btn x-btn" type="button" id="btRun">Rodar backtest</button></div>
             </div>
-            <div id="btOut"><p class="sub">Simula a estratégia atual do autobot sobre cotações passadas.</p></div>
+            <div id="btOut"><p class="sub">Modo Demo: ilustração. Com o servidor ligado: backtest real sobre o histórico guardado (só dados passados, com taxas, slippage, fill parcial e reequilíbrio).</p></div>
           </div>
         </section>
         <section id="historico" aria-labelledby="h-hist">
-          <div class="shead"><h2 class="num" id="h-hist"><i>06</i> histórico</h2><span class="lbl" id="histCount"></span></div>
+          <div class="shead"><h2 class="num" id="h-hist"><i>06</i> histórico <span class="x-bd x-bd--sim" data-bd="hist">SIMULADO</span></h2><span class="lbl" id="histCount"></span></div>
           <div class="ctl" id="histCtl">
             <div class="chips" id="histF" role="group" aria-label="Filtrar operações"></div>
             <button class="btn btn--ghost x-btn" type="button" id="csvBtn">Exportar CSV</button>
@@ -1013,7 +1068,7 @@
           </div>
         </section>
         <section id="impostos" aria-labelledby="h-imp">
-          <div class="shead"><h2 class="num" id="h-imp"><i>07</i> impostos · estimativa</h2><span class="lbl">Mês corrente · estimativa genérica em US$</span></div>
+          <div class="shead"><h2 class="num" id="h-imp"><i>07</i> impostos · estimativa <span class="x-bd x-bd--sim" data-bd="fixo-sim">SIMULADO</span></h2><span class="lbl">Mês corrente · estimativa genérica em US$</span></div>
           <div class="grid">
             <div class="card"><span class="lbl">Vendas no mês</span><p class="fig" id="impV">US$ 18.450,00</p><p class="sub" id="impVs"></p></div>
             <div class="card"><span class="lbl">Margem líquida do mês</span><p class="fig" id="impM">—</p><div class="x-prog" id="impBar" role="progressbar" aria-label="Lucro em relação às vendas" aria-valuemin="0" aria-valuemax="100"><i></i></div><p class="sub" id="impLs"></p></div>
@@ -1024,7 +1079,7 @@
         </section>
         <section id="config" aria-labelledby="h-cfg">
           <div class="shead"><h2 class="num" id="h-cfg"><i>08</i> configurações</h2></div>
-          <p class="lbl">Status das corretoras</p>
+          <p class="lbl">Status das corretoras <span class="x-bd x-bd--sim" data-bd="fixo-sim" title="Tabela ilustrativa; o estado real está em Estado do sistema">SIMULADO</span></p>
           <div class="x-tw">
             <table>
               <thead><tr><th scope="col">Corretora</th><th scope="col">Depósito</th><th scope="col">Saque</th><th scope="col" class="x-r">Limite de saque diário</th><th scope="col">Manutenção</th></tr></thead>
@@ -1033,7 +1088,7 @@
           </div>
           <p class="sub">Suspensões são simuladas de tempos a tempos; as rotas afetadas ficam indisponíveis com o motivo.</p>
           <div class="x-set">
-            <div class="card"><span class="lbl">Segurança das chaves API</span>
+            <div class="card"><span class="lbl">Segurança das chaves API <span class="x-bd x-bd--sim" data-bd="fixo-sim">SIMULADO</span></span>
               <ul class="x-perm">
                 <li>Trading <b class="t-gr">✓</b></li>
                 <li>Saque só lista branca <b class="t-gr">✓</b></li>
@@ -1046,7 +1101,7 @@
               <div class="x-prog" id="secBar"><i></i></div>
               <p class="sub" id="secTip"></p>
             </div>
-            <div class="card"><span class="lbl">Notificações</span>
+            <div class="card"><span class="lbl">Notificações <span class="x-bd x-bd--sim" data-bd="fixo-sim" title="Telegram/push ainda não ligados ao servidor">SIMULADO</span></span>
               <div class="x-row"><label class="fieldg"><span class="lbl">Telegram</span><input type="text" id="tgUser" value="@usuario" aria-label="Utilizador do Telegram" /></label><button class="btn x-btn" type="button" id="tgBtn">Conectar</button></div>
               <p class="sub" id="tgSt">Não conectado</p>
               <div class="x-row"><span class="x-ck">Push</span><button class="x-sw x-sw--s" type="button" role="switch" aria-checked="false" id="push" aria-label="Notificações push"></button></div>
@@ -1059,12 +1114,15 @@
               <div class="chips" id="curChips" role="group" aria-label="Moeda de exibição"></div>
               <p class="sub">Saldos, histórico e performance. Rotas e impostos ficam em US$.</p>
             </div>
-            <div class="card"><span class="lbl">Risco</span>
+            <div class="card"><span class="lbl">Risco <span class="x-bd x-bd--sim" data-bd="risco">SIMULADO</span></span>
               <div class="x-row"><span class="x-ck">Desvio máximo USDT</span><label class="fieldg"><input type="text" inputmode="decimal" id="rkDev" value="0,5" aria-label="Desvio máximo do USDT em %" /><span class="lbl">%</span></label></div>
               <div class="x-row"><span class="x-ck">Slippage máximo</span><label class="fieldg"><input type="text" inputmode="decimal" id="rkSlip" value="0,10" aria-label="Slippage máximo em %" /><span class="lbl">%</span></label></div>
               <div class="x-row"><span class="x-ck">Máx. erros seguidos</span><label class="fieldg"><input type="number" id="rkErr" value="3" min="1" step="1" aria-label="Máximo de erros seguidos" /></label></div>
               <div class="x-row"><span class="x-ck">Stop diário</span><button class="x-sw x-sw--s" type="button" role="switch" aria-checked="true" id="rkStopSw" aria-label="Stop diário"></button></div>
               <label class="fieldg"><span class="lbl">Perda máx. US$</span><input type="number" id="rkStop" value="20" min="1" step="1" aria-label="Perda máxima diária em US$" /></label>
+              <label class="fieldg"><span class="lbl">Exposição máx. por corretora (US$)</span><input type="number" id="rkExp" value="500" min="0" step="10" aria-label="Exposição máxima por corretora em US$" /></label>
+              <label class="fieldg"><span class="lbl">Operações em simultâneo</span><input type="number" id="rkConc" value="1" min="1" max="10" step="1" aria-label="Máximo de operações em simultâneo" /></label>
+              <button class="btn btn--gr" type="button" id="rkSave">Guardar limites no servidor</button>
               <button class="btn btn--ghost" type="button" id="depegBtn">Simular depeg</button>
             </div>
             <div class="card"><span class="lbl">Conta demo</span>
@@ -1115,9 +1173,9 @@
         </section>
         <section id="admin" aria-labelledby="h-admin">
           <div class="shead"><h2 class="num" id="h-admin"><i>10</i> admin</h2><span class="tag" id="admTag">🔒 Bloqueado</span></div>
-          <div class="card x-row" id="admLock"><span class="x-ck">Área restrita — introduza o PIN de administrador.</span><button class="btn x-btn" type="button" id="admOpen">Desbloquear</button></div>
+          <div class="card x-row" id="admLock"><span class="x-ck">Área restrita — entre com o token de acesso do dono (o mesmo do servidor).</span><button class="btn x-btn" type="button" id="admOpen">Desbloquear</button></div>
           <div class="x-adm" id="adm" hidden>
-            <p class="lbl">Visão geral · 24h</p>
+            <p class="lbl">Visão geral <span class="x-bd x-bd--real">REAL</span></p>
             <div class="grid" id="admKpi"></div>
 
             <p class="lbl">Utilizadores</p>
@@ -1128,7 +1186,7 @@
               </table>
             </div>
 
-            <p class="lbl">Planos e licenças</p>
+            <p class="lbl">Planos e licenças <span class="x-bd x-bd--real" title="Licenças lidas do servidor; os preços vêm das variáveis PRICE_* no Render">REAL</span></p>
             <div class="x-set" id="admPlans"></div>
             <p class="fineprint">Pagamentos em USDT (equivalente a US$). Sem promessa de lucro garantido.</p>
             <div class="x-tw">
@@ -1140,9 +1198,9 @@
 
             <p class="lbl">Corretoras e rotas globais</p>
             <div class="x-set">
-              <div class="card"><span class="lbl">Corretoras (CEX)</span><div id="admEx"></div></div>
+              <div class="card"><span class="lbl">Corretoras (CEX) <span class="x-bd x-bd--sim" title="Só filtra o Autobot da demonstração na página">SIMULADO</span></span><div id="admEx"></div></div>
               <div class="card"><span class="lbl">Pares de stablecoins</span><div id="admDex"></div></div>
-              <div class="card"><span class="lbl">Parâmetros globais</span>
+              <div class="card"><span class="lbl">Parâmetros globais <span class="x-bd x-bd--real" title="O spread mínimo é guardado no servidor">REAL</span></span>
                 <div class="x-row"><span class="x-ck">Spread mínimo</span><label class="fieldg"><input type="text" inputmode="decimal" id="admSp" value="0,10" aria-label="Spread mínimo global em %" /><span class="lbl">%</span></label></div>
                 <div class="x-row"><span class="x-ck">Taxa da plataforma <small class="lbl">% do lucro</small></span><label class="fieldg"><input type="text" inputmode="decimal" id="admFee" value="10" aria-label="Taxa da plataforma em % do lucro" /><span class="lbl">%</span></label></div>
                 <button class="btn btn--gr" type="button" id="admSave">SALVAR GLOBAIS</button>
@@ -1155,7 +1213,7 @@
             </div>
 
             <div class="card" style="display:flex;flex-direction:column;gap:10px">
-              <label class="lbl" for="admMsg">Comunicados</label>
+              <label class="lbl" for="admMsg">Comunicados <span class="x-bd x-bd--na" title="Ainda não existe envio de comunicados no servidor">INDISPONÍVEL</span></label>
               <textarea class="x-ta" id="admMsg" rows="3" placeholder="Ex.: Manutenção programada da Bitget às 02:00."></textarea>
               <button class="btn" type="button" id="admSend">Enviar a todos</button>
             </div>
@@ -1240,8 +1298,8 @@
     <div class="veil" id="pinV" role="dialog" aria-modal="true" aria-labelledby="pinT">
       <form class="sheet" id="pinF" style="width:min(340px,100%)">
         <h3 id="pinT">Acesso admin</h3>
-        <label class="fieldg"><span class="lbl">PIN</span><input type="text" inputmode="numeric" maxlength="4" id="pinIn" autocomplete="off" aria-describedby="pinH" /></label>
-        <p class="sub" id="pinH">PIN demo: 7777</p>
+        <label class="fieldg"><span class="lbl">Token de acesso do dono</span><input type="password" id="pinIn" autocomplete="off" spellcheck="false" aria-describedby="pinH" /></label>
+        <p class="sub" id="pinH">Verificado no servidor JET7. Não é guardado.</p>
         <div class="rowbtn"><button class="btn btn--ghost" type="button" id="pinX">Cancelar</button><button class="btn" type="button" id="pinOk">Entrar</button></div>
       </form>
     </div>
@@ -1264,6 +1322,15 @@
         var jit = function (v, p) { return v * (1 + (Math.random() - 0.5) * p); };
         var ops = [];
         window.JET7 = { ops: ops };
+        /* 2.1.0: ganchos para o painel de estado (script no fim da página) */
+        window.JET7.api = function (m, p, b, ms) { return api(m, p, b, ms); };
+        window.JET7.live = function () { return live(); };
+        window.JET7.isReal = function () { return REAL; };
+        window.JET7.toast = function (m) { toast(m); };
+        window.JET7.log = function (m, c) { log(m, c); };
+        window.JET7.notify = function (k, m) { notify(k, m); };
+        window.JET7.esc = function (v) { return esc(v); };
+        window.JET7.t = { ops: 0, opsErr: 0, bal: 0, balErr: 0 };
 
         /* ---------- nav ---------- */
         var ICON = {
@@ -1280,6 +1347,7 @@
           ad: "M8 1.5l5.5 2v4c0 3.4-2.3 6-5.5 7-3.2-1-5.5-3.6-5.5-7v-4zM6 8l1.5 1.5L10.5 6.5"
         };
         var NAV = [
+          { id: "estado", t: "Estado do sistema", i: "ad" },
           { id: "cotacoes", t: "Cotações", i: "cot", tab: "Cotações" },
           { id: "monitor", t: "Monitor", i: "mo" },
           { id: "saldos", t: "Saldos & P&amp;L", i: "sa" },
@@ -1390,7 +1458,7 @@
           $("srvSt").className = "x-st " + (on ? "x-st--on" : "x-st--off");
           var b = $("srvDry");
           b.hidden = !on;
-          if (on) { b.textContent = dry ? "SIMULAÇÃO NO SERVIDOR (DRY_RUN)" : "ORDENS REAIS ATIVAS"; b.className = "x-b " + (dry ? "x-b--hold" : "x-b--erro"); }
+          if (on) { b.textContent = dry ? "SIMULAÇÃO NO SERVIDOR · NENHUMA ORDEM REAL" : "ORDENS REAIS ATIVAS"; b.className = "x-b " + (dry ? "x-b--hold" : "x-b--erro"); }
         }
         function stopPoll() {
           API.gen++;
@@ -1409,8 +1477,9 @@
           api("GET", "/api/balances").then(function (j) {
             if (g !== API.gen) return;
             RBAL = Array.isArray(j.balances) ? j.balances : [];
+            window.JET7.t.bal = Date.now();
             renderBal(); renderEx(); renderConfirm();
-          }).catch(netErr);
+          }).catch(function (e) { window.JET7.t.balErr = Date.now(); netErr(e); });
         }
         function pullOps() {
           if (!live()) return;
@@ -1418,8 +1487,9 @@
           api("GET", "/api/opportunities").then(function (j) {
             if (g !== API.gen) return;
             ROPS = Array.isArray(j.opportunities) ? j.opportunities : [];
+            window.JET7.t.ops = Date.now();
             renderOps();
-          }).catch(netErr);
+          }).catch(function (e) { window.JET7.t.opsErr = Date.now(); netErr(e); });
         }
         function pullHist() {
           if (!live()) return;
@@ -1434,10 +1504,13 @@
           t = t || {};
           var st = String(t.status || "").toLowerCase(), v = numOr(Number(t.amount != null ? t.amount : t.valor)) || 0;
           var l = numOr(Number(t.netProfit != null ? t.netProfit : t.lucro)) || 0;
-          var hold = st === "held" || st === "aborted", ok = !(st === "error" || st === "failed" || st === "erro");
-          var tag = st === "dry_run" ? "PAPEL" : String(t.tag || t.source || "MANUAL").toUpperCase();
+          var hold = st === "held" || st === "aborted" || st === "not_filled" || st === "blocked", ok = !(st === "error" || st === "failed" || st === "erro");
+          /* 2.1.0: tudo o que é simulação (PAPEL, DEMO, LIVE-DEMO) fica com a etiqueta PAPEL; o modo aparece na rota */
+          var tag = (st === "dry_run" || t.mode === "LIVE_DEMO" || t.mode === "DEMO" || t.mode === "PAPER") ? "PAPEL" : String(t.tag || t.source || "MANUAL").toUpperCase();
           if (["AUTO", "MANUAL", "PAPEL"].indexOf(tag) < 0) tag = "MANUAL";
           var rota = t.rota ? esc(t.rota) : ((t.symbol ? esc(t.symbol) + " · " : "") + xName(t.buyExchange) + " → " + xName(t.sellExchange));
+          if (t.mode === "LIVE_DEMO") rota += ' <span class="x-bd x-bd--sim">LIVE-DEMO' + (t.simFill === "partial" ? " · PARCIAL" : "") + "</span>";
+          if (t.type === "rebalance") rota = "Reequilíbrio · " + rota;
           var ts = t.ts || t.timestamp || t.time || t.createdAt || t.date;
           var d = new Date(typeof ts === "number" && ts < 1e12 ? ts * 1000 : ts || Date.now());
           if (isNaN(d)) d = new Date();
@@ -2126,7 +2199,7 @@
         chipGroup("histF", function (b) { hf = b.dataset.hf; renderHist(); });
         $("csvBtn").addEventListener("click", function () {
           var lines = [["data_hora", "rota", "valor", "lucro", "pct", "status", "tag"].join(";")].concat(histRows().map(function (o) {
-            return [new Date(o.ts).toLocaleString("pt-BR"), o.rota, brl(o.valor), brl(o.lucro), brl(o.pct, 4), stTxt(o), o.tag].join(";");
+            return [new Date(o.ts).toLocaleString("pt-BR"), String(o.rota).replace(/<[^>]*>/g, ""), brl(o.valor), brl(o.lucro), brl(o.pct, 4), stTxt(o), o.tag].join(";");
           }));
           var a = document.createElement("a");
           a.href = URL.createObjectURL(new Blob(["\ufeff" + lines.join("\n")], { type: "text/csv;charset=utf-8" }));
@@ -2181,6 +2254,18 @@
         chipGroup("btDays", function (b) { btD = Number(b.dataset.bt); });
         $("btRun").addEventListener("click", function () {
           var btn = this; btn.disabled = true; btn.textContent = "Rodando…";
+          if (live()) {   /* 2.1.0: backtest real no servidor (histórico guardado) */
+            api("GET", "/api/backtest?days=" + btD + "&minNetPct=" + encodeURIComponent(bot.min), null, 60000).then(function (r) {
+              var f = function (v) { return "US$ " + brl(Number(v) || 0, 4); };
+              $("btOut").innerHTML = '<p class="sub"><span class="x-bd x-bd--sim">SIMULADO</span> Sobre ' + r.records + " registos de simulação (" + btD + " dias). Repetidos do mesmo livro ignorados: " + r.skippedDuplicates + ".</p>" +
+                '<div class="grid">' + [["Operações", r.trades, ""], ["Retorno líquido", f(r.netReturn), r.netReturn >= 0 ? " t-gr" : " t-rd"], ["Taxa de acerto", brl(r.winRatePct, 1) + "%", ""], ["Máx. drawdown", f(r.maxDrawdown), ""],
+                  ["Ganho médio", f(r.avgWin), ""], ["Perda média", f(r.avgLoss), ""], ["Custos totais", f(r.totalCosts), ""]].map(function (k) {
+                  return '<div class="card"><span class="lbl">' + k[0] + '</span><p class="fig' + k[2] + '">' + k[1] + "</p></div>"; }).join("") + "</div>" +
+                (r.curve && r.curve.length > 1 ? chartSvg([0].concat(r.curve.map(function (c) { return c.equity; })), 90, "Backtest: " + f(r.netReturn)) : "");
+            }).catch(function (e) { $("btOut").innerHTML = '<p class="sub"><span class="x-bd x-bd--na">INDISPONÍVEL</span> ' + esc(e.message) + "</p>"; })
+              .then(function () { btn.disabled = false; btn.textContent = "Rodar backtest"; });
+            return;
+          }
           $("btOut").innerHTML = '<p class="sub">Simulando ' + btD + " dias de cotações com spread mínimo de " + brl(bot.min) + "%…</p>";
           setTimeout(function () {
             var n = Math.round(btD * (12 + Math.random() * 5)), hit = 0.86 + Math.random() * 0.08, acc = 0, wins = 0, ser = [0];
@@ -2218,9 +2303,9 @@
           log(bot.paper ? "📝 Modo papel ativo — operações simuladas" : "Modo papel desligado — ordens reais");
         });
         /* Autobot 24h no servidor (modo REAL): a configuração vai para o servidor, que executa mesmo com a página fechada */
-        function srvBotCfg(on) { return { enabled: on, amount: Math.min(bot.max || 50, 200), cooldownSec: Math.round((bot.iv || 1) * 60) }; }
-        function srvBotSend(on, quiet) {
-          return api("POST", "/api/autobot", srvBotCfg(on)).then(function (st) { if (!quiet) log("🖥 " + esc(st.message), on ? "gr" : ""); return st; }, function (e) { netErr(e); throw e; });
+        function srvBotCfg(on, full) { return full ? { enabled: on, amount: Math.min(bot.max || 50, 200), cooldownSec: Math.round((bot.iv || 1) * 60) } : { enabled: on }; }   /* 2.1.0: ligar/desligar já não muda o valor por operação */
+        function srvBotSend(on, quiet, full) {
+          return api("POST", "/api/autobot", srvBotCfg(on, full)).then(function (st) { if (!quiet) log("🖥 " + esc(st.message), on ? "gr" : ""); return st; }, function (e) { netErr(e); throw e; });
         }
         var srvLast = "";
         function srvBotPoll() {
@@ -2228,6 +2313,7 @@
           api("GET", "/api/autobot", null, 10000).then(function (st) {
             var on = !!(st.config && st.config.enabled);
             if (on !== bot.on) setOn(on, true);
+            if (st.config && st.config.amount && document.activeElement !== $("botMax")) { bot.max = Number(st.config.amount); $("botMax").value = bot.max; }
             var a = st.state && st.state.lastAction;
             if (a && a.at + a.message !== srvLast) {
               srvLast = a.at + a.message;
@@ -2239,7 +2325,7 @@
         }
         setInterval(srvBotPoll, 15000);
         $("botSave").addEventListener("click", function () {
-          if (live()) { srvBotSend(bot.on, true).then(function () { toast("✅ Configurações do autobot salvas no servidor"); }, function () {}); return; }
+          if (live()) { srvBotSend(bot.on, true, true).then(function () { toast("✅ Configurações do autobot salvas no servidor"); }, function () {}); return; }
           toast("✅ Configurações do autobot salvas");
         });
         $("botClear").addEventListener("click", function () { $("botLog").innerHTML = ""; });
@@ -2552,9 +2638,10 @@
             if (!REAL) return;
             if (j.ok !== true) throw new Error("Servidor respondeu sem ok:true");
             SRV = true;
-            if (j.stopped === true) api("POST", "/api/resume", {}, 8000).then(function () { log("▶ Servidor retomado após paragem de emergência", "gr"); }).catch(netErr);
+            if (j.stopped === true) { log("⛔ O servidor está em PARAGEM DE EMERGÊNCIA — use «Retomar» em Estado do sistema para continuar", "or"); toast("⛔ Servidor em paragem de emergência"); }   /* 2.1.0: já não retoma sozinho */
             b.disabled = false; b.textContent = "Testar ligação";
-            srvState(true, "● Servidor ligado", j.dryRun === true);
+            srvState(true, "● Servidor ligado", !(j.mode && j.mode.realOrders === true));
+            if (window.JET7.onConnect) window.JET7.onConnect(j);
             setTimeout(srvBotPoll, 500);
             var ex = Array.isArray(j.exchanges) ? j.exchanges.map(xName).join(", ") : "";
             $("srvMsg").hidden = false; $("srvMsg").className = "x-why x-ok";
@@ -2698,25 +2785,44 @@
         $("admOpen").addEventListener("click", askPin);
         document.addEventListener("click", function (e) { if (e.target.closest('a[href="#admin"]')) askPin(); });
         $("pinX").addEventListener("click", function () { closeV("pinV"); });
+        /* 2.1.0: sem PIN de demonstração — o admin abre só com o token de acesso do dono, verificado no servidor */
         function pinUnlock() {
-          if ($("pinIn").value !== "7777") { $("pinH").textContent = "PIN incorreto · PIN demo: 7777"; $("pinH").className = "sub t-rd"; admLog("AVISO", "Tentativa de acesso admin com PIN inválido"); return; }
-          adm = true; closeV("pinV"); $("adm").hidden = false; $("admLock").hidden = true;
-          $("admTag").textContent = "● Desbloqueado"; $("admTag").className = "tag tag--on";
-          admLog("INFO", "Login admin bem-sucedido");
-          if (SRV && $("srvTok").value.trim()) {
-            api("GET", "/api/users", null, 15000).then(function (j) {
-              if (!j.users) return;
-              $("admUsers").innerHTML = j.users.length ? j.users.map(function (u) {
-                return "<tr><td>—</td><td>" + esc(u.email) + "</td><td>" + esc(u.license ? u.license.planName : "Sem plano") + "</td><td class=\"x-r\">" + (u.exchanges || []).length + "</td><td>" + (u.autobot && u.autobot.enabled ? "ON" : "OFF") + "</td><td class=\"x-r\">" + (u.profitSimUsdt || 0).toFixed(2) + " (sim.)</td><td>" + (u.disabled ? "Suspenso" : "Ativo") + "</td><td>—</td></tr>";
-              }).join("") : '<tr><td colspan="8">Ainda não há clientes registados.</td></tr>';
-            }).catch(function () {});
-            api("GET", "/api/payments", null, 15000).then(function (j) {
-              if (!j.licenses) return;
-              $("admLic").innerHTML = j.licenses.length ? j.licenses.map(function (l) { return "<tr><td>" + esc(l.key) + "</td><td>" + esc(l.planName) + "</td><td>" + esc(l.email) + "</td><td>" + (l.revoked ? "Revogada" : new Date(l.expiresAt).toLocaleDateString("pt-PT")) + "</td></tr>"; }).join("") : '<tr><td colspan="4">Ainda não há licenças.</td></tr>';
-            }).catch(function () {});
-          }
-          var admEl = $("admin");
-          if (admEl && typeof admEl.scrollIntoView === "function") { try { admEl.scrollIntoView(); } catch (err) {} }
+          var tok = $("pinIn").value.trim();
+          if (!tok) { $("pinH").textContent = "Introduza o token de acesso."; $("pinH").className = "sub t-rd"; return; }
+          var u = ($("srvUrl").value || "").trim().replace(/\/+$/, "") || window.JET7_DEF_SRV;
+          $("pinH").textContent = "A verificar no servidor…"; $("pinH").className = "sub";
+          fetch(u + "/api/health", { headers: { Authorization: "Bearer " + tok } }).then(function (r) {
+            if (r.status === 429) throw new Error("Demasiadas tentativas — espere 10 minutos");
+            if (!r.ok) throw new Error("Token recusado pelo servidor");
+            return r.json();
+          }).then(function () {
+            $("pinIn").value = ""; $("srvTok").value = tok; API.url = u;
+            adm = true; closeV("pinV"); $("adm").hidden = false; $("admLock").hidden = true;
+            $("admTag").textContent = "● Desbloqueado"; $("admTag").className = "tag tag--on";
+            admLog("INFO", "Admin desbloqueado com o token do dono");
+            admLoad();
+            var admEl = $("admin");
+            if (admEl && typeof admEl.scrollIntoView === "function") { try { admEl.scrollIntoView(); } catch (err) {} }
+          }).catch(function (e) { $("pinH").textContent = "✖ " + e.message; $("pinH").className = "sub t-rd"; admLog("AVISO", "Tentativa de acesso admin recusada"); });
+        }
+        var RUS = [];
+        function admLoad() {
+          var real = window.JET7.api;
+          real("GET", "/api/users", null, 15000).then(function (j) {
+            RUS = j.users || [];
+            $("admUsers").innerHTML = RUS.length ? RUS.map(function (u, i) {
+              return "<tr><td>—</td><td>" + esc(u.email) + "</td><td>" + esc(u.license ? u.license.planName : "Sem plano") + '</td><td class="x-r">' + (u.exchanges || []).length + "</td><td>" + (u.autobot && u.autobot.enabled ? "ON" : "OFF") + '</td><td class="x-r">' + (u.profitSimUsdt || 0).toFixed(2) + ' <span class="x-bd x-bd--sim">SIM</span></td><td>' + (u.disabled ? "Suspenso" : "Ativo") +
+                '</td><td><button class="chip" type="button" data-us="' + i + '">' + (u.disabled ? "Reativar" : "Suspender") + '</button><button class="chip" type="button" data-ud="' + i + '">Ver detalhes</button></td></tr>';
+            }).join("") : '<tr><td colspan="8">Ainda não há clientes registados.</td></tr>';
+            renderKpi();
+          }).catch(function (e) { $("admUsers").innerHTML = '<tr><td colspan="8"><span class="x-bd x-bd--na">INDISPONÍVEL</span> ' + esc(e.message) + "</td></tr>"; });
+          real("GET", "/api/payments", null, 15000).then(function (j) {
+            K.pay = j.totals || null;
+            $("admLic").innerHTML = (j.licenses || []).length ? j.licenses.map(function (l) { return "<tr><td>" + esc(l.key) + "</td><td>" + esc(l.planName) + "</td><td>" + esc(l.email) + "</td><td>" + (l.revoked ? "Revogada" : new Date(l.expiresAt).toLocaleDateString("pt-PT")) + "</td></tr>"; }).join("") : '<tr><td colspan="4">Ainda não há licenças.</td></tr>';
+            renderKpi();
+          }).catch(function (e) { $("admLic").innerHTML = '<tr><td colspan="4"><span class="x-bd x-bd--na">INDISPONÍVEL</span> ' + esc(e.message) + "</td></tr>"; });
+          real("GET", "/api/settings", null, 15000).then(function (j) { if (j.filters) $("admSp").value = brl(j.filters.minNetPct); }).catch(function () {});
+          real("GET", "/api/alerts", null, 15000).then(function (j) { (j.recent || []).slice(0, 20).reverse().forEach(function (a) { admLog(a.level === "critico" ? "ERRO" : a.level === "aviso" ? "AVISO" : "INFO", esc(a.message)); }); }).catch(function () {});
         }
         $("pinOk").addEventListener("click", function (e) { e.preventDefault(); pinUnlock(); });
         $("pinIn").addEventListener("keydown", function (e) { if (e.key === "Enter" || e.keyCode === 13) { e.preventDefault(); pinUnlock(); } });
@@ -2724,40 +2830,32 @@
         $("usrX").addEventListener("click", function () { closeV("usrV"); });
         document.addEventListener("keydown", function (e) { if (e.key === "Escape") { closeV("pinV"); closeV("usrV"); } });
 
-        var US = [
-          ["Ana Ribeiro", "ana.ribeiro@gmail.com", "Pro Anual", 4, 1, 764.1, 1], ["Bruno Costa", "bruno.c@outlook.com", "Pro", 3, 1, 249.2, 1],
-          ["Carla Mendes", "carla.m@yahoo.com", "Manual", 1, 0, 19.7, 1], ["Diego Santos", "diego.s@gmail.com", "Pro", 2, 1, 152.0, 1],
-          ["Eva Lopes", "eva.lopes@proton.me", "Pro Anual", 5, 1, 1082.0, 1], ["Felipe Rocha", "f.rocha@gmail.com", "Manual", 1, 0, -8.5, 0],
-          ["Gabriela Nunes", "gabi.n@icloud.com", "Pro", 3, 0, 82.5, 1], ["Hugo Pereira", "hugo.p@gmail.com", "Pro Anual", 4, 1, 597.6, 1]
-        ].map(function (u) { return { n: u[0], e: u[1], p: u[2], c: u[3], b: !!u[4], l: u[5], a: !!u[6] }; });
-        var mask = function (e) { var p = e.split("@"); return p[0][0] + "•••" + p[0].slice(-1) + "@" + p[1]; };
+        /* 2.1.0: sem utilizadores, KPIs ou licenças inventados — só dados reais do servidor depois de desbloquear */
         var money = function (v) { return (v < 0 ? "−US$ " : "US$ ") + brl(Math.abs(v)); };
-        function renderUsers() {
-          $("admUsers").innerHTML = US.map(function (u, i) {
-            return "<tr><td>" + u.n + "</td><td>" + mask(u.e) + "</td><td>" + u.p + '</td><td class="x-r">' + u.c + '</td><td><span class="x-b ' + (u.b ? "x-b--ok" : "x-b--papel") + '">' + (u.b ? "ON" : "OFF") +
-              '</span></td><td class="x-r ' + (u.l < 0 ? "t-rd" : "t-gr") + '">' + money(u.l) + '</td><td><span class="x-b ' + (u.a ? "x-b--ok" : "x-b--erro") + '">' + (u.a ? "Ativo" : "Suspenso") +
-              '</span></td><td><button class="chip" type="button" data-us="' + i + '">' + (u.a ? "Suspender" : "Reativar") + '</button><button class="chip" type="button" data-ud="' + i + '">Ver detalhes</button></td></tr>';
-          }).join("");
-        }
+        function renderUsers() { $("admUsers").innerHTML = '<tr><td colspan="8"><span class="x-bd x-bd--na">INDISPONÍVEL</span> Desbloqueie com o token para ver os clientes reais.</td></tr>'; }
         $("admUsers").addEventListener("click", function (e) {
           var b = e.target.closest("button"); if (!b) return;
           if (b.dataset.us) {
-            var u = US[b.dataset.us]; u.a = !u.a; if (!u.a) u.b = false;
-            renderUsers(); renderKpi(); admLog(u.a ? "INFO" : "AVISO", "Utilizador " + u.n + (u.a ? " reativado" : " suspenso") + " pelo admin");
-            toast(u.a ? "✅ " + u.n + " reativado" : "⛔ " + u.n + " suspenso");
+            var u = RUS[b.dataset.us]; if (!u) return;
+            if (!window.confirm((u.disabled ? "Reativar " : "Suspender ") + u.email + "?")) return;
+            window.JET7.api("POST", "/api/users/" + encodeURIComponent(u.id) + "/disable", { disabled: !u.disabled }, 15000).then(function (j) {
+              admLog(j.disabled ? "AVISO" : "INFO", "Utilizador " + esc(u.email) + (j.disabled ? " suspenso" : " reativado") + " pelo admin");
+              toast(j.disabled ? "⛔ " + u.email + " suspenso" : "✅ " + u.email + " reativado"); admLoad();
+            }).catch(netErr);
           } else {
-            var d = US[b.dataset.ud]; $("usrT").textContent = d.n;
-            $("usrB").innerHTML = [["Email", mask(d.e)], ["Plano", d.p], ["Corretoras conectadas", d.c], ["Autobot", d.b ? "ON" : "OFF"], ["Lucro 30d", money(d.l)], ["Status", d.a ? "Ativo" : "Suspenso"], ["Último login", "hoje " + now()]]
+            var d = RUS[b.dataset.ud]; if (!d) return; $("usrT").textContent = d.email;
+            $("usrB").innerHTML = [["Email", esc(d.email)], ["Plano", esc(d.license ? d.license.planName : "Sem plano")], ["Corretoras ligadas", (d.exchanges || []).length], ["Autobot", d.autobot && d.autobot.enabled ? "ON" : "OFF"], ["Operações hoje", d.opsToday || 0], ["Lucro simulado", money(d.profitSimUsdt || 0)], ["Estado", d.disabled ? "Suspenso" : "Ativo"], ["Último login", d.lastLoginAt ? new Date(d.lastLoginAt).toLocaleString("pt-PT") : "—"]]
               .map(function (k) { return '<div class="kv"><span>' + k[0] + "</span><span>" + k[1] + "</span></div>"; }).join("");
             openV("usrV", "usrX");
           }
         });
 
-        var K = { vol: 975064, luc: 1520.4, err: 0.8 };
+        var K = { pay: null };
         function renderKpi() {
-          var off = US.filter(function (u) { return !u.a; }).length, bots = 47 + US.filter(function (u) { return u.b; }).length;
-          $("admKpi").innerHTML = [["Utilizadores ativos", 128 - off, "", "de 136 registados"], ["Bots ativos agora", bots, " t-gr", "Autobot ON"], ["Volume da plataforma", "US$ " + brl(K.vol, 0), "", "últimas 24h"],
-            ["Lucro dos utilizadores", "US$ " + brl(K.luc), " t-gr", "últimas 24h"], ["Taxa de erro", brl(K.err, 1) + "%", K.err > 2 ? " t-or" : "", "ordens com falha"]]
+          var act = RUS.filter(function (u) { return !u.disabled; }).length, bots = RUS.filter(function (u) { return u.autobot && u.autobot.enabled; }).length;
+          $("admKpi").innerHTML = !adm ? '<div class="card"><span class="x-bd x-bd--na">INDISPONÍVEL</span><p class="sub">Desbloqueie com o token.</p></div>' :
+            [["Clientes ativos", act, "", "de " + RUS.length + " registados"], ["Autobots de clientes", bots, " t-gr", "ligados"], ["Pedidos pagos", K.pay ? K.pay.paidOrders : "—", "", "total"],
+              ["Receita (USDT)", K.pay ? brl(K.pay.usdt) : "—", " t-gr", "pagamentos confirmados"], ["Licenças ativas", K.pay ? K.pay.activeLicenses : "—", "", "agora"]]
             .map(function (k) { return '<div class="card"><span class="lbl">' + k[0] + '</span><p class="fig' + k[2] + '">' + k[1] + '</p><p class="sub">' + k[3] + "</p></div>"; }).join("");
         }
 
@@ -2767,10 +2865,8 @@
           return '<div class="card"><span class="lbl' + (i === 3 ? " t-or" : "") + '">' + p[0] + '</span><ul class="x-perm"><li>' + (p[0] === "Teste" ? "Operações" : "Operações por dia") + ' <b>' + p[2] + "</b></li><li>Máx. por trade <b>" + (p[3] === "—" ? "—" : "US$ " + p[3]) +
             "</b></li><li>Rota triangular " + yn(p[4]) + "</li><li>Autobot " + yn(p[5]) + '</li></ul><label class="fieldg"><span class="lbl">US$ / ' + p[6] + '</span><input type="number" min="0" step="1" value="' + p[1] + '" data-pl="' + p[0] + '" data-un="' + p[6] + '" aria-label="Preço do plano ' + p[0] + ' em US$ por ' + p[6] + '" /></label></div>';
         }).join("");
-        $("admPlans").addEventListener("change", function (e) { var t = e.target; if (t.dataset.pl) { admLog("INFO", "Preço do plano " + t.dataset.pl + " alterado para US$ " + brl(Number(t.value))); toast("✅ Plano " + t.dataset.pl + ": US$ " + brl(Number(t.value)) + " / " + t.dataset.un); } });
-        $("admLic").innerHTML = [["J7ANU-8F2K", "Pro Anual", "Ana Ribeiro", "12/03/2026"], ["J7PRO-4QX9", "Pro", "Bruno Costa", "30/11/2025"], ["J7MAN-7MZ1", "Manual", "Carla Mendes", "05/09/2025"],
-          ["J7ANU-2LH6", "Pro Anual", "Eva Lopes", "18/01/2026"], ["J7PRO-9TR3", "Pro", "Gabriela Nunes", "22/10/2025"], ["J7MAN-1WC8", "Manual", "Felipe Rocha", "Expirada"]]
-          .map(function (l) { return "<tr><td>" + l[0] + "-••••-••••</td><td>" + l[1] + "</td><td>" + l[2] + '</td><td class="' + (l[3] === "Expirada" ? "t-rd" : "") + '">' + l[3] + "</td></tr>"; }).join("");
+        $("admPlans").addEventListener("change", function (e) { var t = e.target; if (t.dataset.pl) { admLog("AVISO", "Preço do plano " + t.dataset.pl + " NÃO foi guardado: os preços vêm das variáveis PRICE_MANUAL / PRICE_PRO / PRICE_PROANUAL no Render"); toast("ℹ Preços dos planos mudam-se no Render (PRICE_*), não aqui"); } });
+        $("admLic").innerHTML = '<tr><td colspan="4"><span class="x-bd x-bd--na">INDISPONÍVEL</span> Desbloqueie com o token.</td></tr>';
 
         var sw = function (v, k) { return '<div class="x-row"><span class="x-ck">' + v + '</span><button class="x-sw x-sw--s" type="button" role="switch" aria-checked="true" data-' + k + '="' + v + '" aria-label="' + v + ' na plataforma"></button></div>'; };
         $("admEx").innerHTML = ["Binance", "Bybit", "OKX", "KuCoin", "Bitget", "MEXC", "Gate"].map(function (v) { return sw(v, "gx"); }).join("");
@@ -2787,13 +2883,17 @@
           });
         });
         $("admSave").addEventListener("click", function () {
-          var s = $("admSp").value, f = $("admFee").value;
-          admLog("INFO", "Globais salvos: spread mínimo " + s + "% · taxa " + f + "% do lucro"); toast("✅ Spread mínimo " + s + "% · taxa da plataforma " + f + "%");
+          var s = $("admSp").value, f = $("admFee").value, v = parseFloat(String(s).replace(",", "."));
+          if (!adm || !live()) { toast("🔒 Desbloqueie o admin e ligue o servidor para guardar"); return; }
+          if (!(v >= 0)) { toast("Spread mínimo inválido"); return; }
+          window.JET7.api("POST", "/api/settings", { filters: { minNetPct: v } }, 15000).then(function (j) {
+            admLog("INFO", "Lucro líquido mínimo guardado no servidor: " + brl(j.filters.minNetPct) + "% (a taxa da plataforma " + esc(f) + "% ainda não é aplicada pelo servidor)");
+            toast("✅ Lucro líquido mínimo " + brl(j.filters.minNetPct) + "% guardado no servidor");
+          }).catch(netErr);
         });
 
         var LG = [], lv = "ALL", LC = { INFO: "", AVISO: "or", ERRO: "rd" };
-        var EV = [["INFO", "Login: b•••o@outlook.com (Luanda)"], ["INFO", "Login: e•••s@proton.me (Lisboa)"], ["ERRO", "Erro de API Bitget: 429 rate limit"], ["ERRO", "Timeout KuCoin /api/v1/orders (5s)"],
-          ["AVISO", "Rota suspensa: USDC (Bybit) → USDT (Gate) (saque de USDC em manutenção)"], ["AVISO", "Alerta de depeg: USDC/USD 0,9971"], ["INFO", "Autobot ligado: Ana Ribeiro"], ["INFO", "Nova licença Pro ativada"], ["AVISO", "Spread abaixo do mínimo em 6 rotas"]];
+        var EV = [];   /* 2.1.0: sem eventos inventados — os alertas reais do servidor entram aqui ao desbloquear */
         function admLog(l, m) { LG.unshift({ t: now(), l: l, m: m }); if (LG.length > 60) LG.pop(); renderLog(); }
         function renderLog() {
           $("admLog").innerHTML = LG.filter(function (x) { return lv === "ALL" || x.l === lv; }).map(function (x) {
@@ -2802,17 +2902,10 @@
         }
         $("admLv").innerHTML = chipsHTML([["ALL", "Todos"], ["INFO", "INFO"], ["AVISO", "AVISO"], ["ERRO", "ERRO"]], "lv", "ALL");
         chipGroup("admLv", function (b) { lv = b.dataset.lv; renderLog(); });
-        EV.slice(0, 5).forEach(function (e) { admLog(e[0], e[1]); });
-        setInterval(function () {
-          var e = EV[Math.floor(Math.random() * EV.length)]; admLog(e[0], e[1]);
-          K.vol += Math.round(Math.random() * 1800); K.luc += Math.random() * 3; K.err = Math.max(0.2, Math.min(3, K.err + (e[0] === "ERRO" ? 0.1 : -0.03)));
-          if (adm) renderKpi();
-        }, 4000);
-
+        admLog("INFO", "Logs reais aparecem depois de desbloquear com o token.");
         $("admSend").addEventListener("click", function () {
           var m = $("admMsg").value.trim(); if (!m) { $("admMsg").focus(); return; }
-          notify("sys", "📢 Comunicado: " + m); admLog("INFO", "Comunicado enviado a 136 utilizadores: " + m);
-          $("admMsg").value = ""; toast("📢 Comunicado enviado a todos");
+          admLog("AVISO", "Comunicado NÃO enviado: o servidor ainda não tem envio de comunicados (pendente)"); toast("ℹ Envio de comunicados ainda não existe no servidor — nada foi enviado");
         });
         renderUsers(); renderKpi();
 
@@ -2831,6 +2924,107 @@
         botDots(STEPS.length);
         log("Bot inativo — ative a execução automática para começar.");
         setInterval(tickEx, 2000);
+      })();
+    </script>
+    <script>
+      /* 2.1.0: Estado do sistema — modo (LIVE-DEMO por omissão), controlos do Autobot, capital virtual, corretoras, alertas e etiquetas REAL / SIMULADO / INDISPONÍVEL / DESATUALIZADO */
+      (function () {
+        var J = window.JET7 || {}, $ = function (id) { return document.getElementById(id); };
+        var H = null, AB = null, lastOk = 0, pollT = null;
+        var BD = { real: ["x-bd--real", "REAL"], sim: ["x-bd--sim", "SIMULADO"], na: ["x-bd--na", "INDISPONÍVEL"], old: ["x-bd--old", "DESATUALIZADO"] };
+        function setBd(el, kind, txt, title) { if (!el) return; el.className = "x-bd " + BD[kind][0]; el.textContent = txt || BD[kind][1]; if (title) el.title = title; }
+        function each(sel, fn) { [].forEach.call(document.querySelectorAll(sel), fn); }
+        var e = function (v) { return J.esc ? J.esc(v) : String(v == null ? "" : v); };
+        var n2 = function (v, d) { var x = Number(v); return isFinite(x) ? x.toLocaleString("pt-PT", { minimumFractionDigits: d == null ? 2 : d, maximumFractionDigits: d == null ? 2 : d }) : "—"; };
+        var ago = function (iso) { if (!iso) return "—"; var s = Math.round((Date.now() - Date.parse(iso)) / 1000); return s < 0 ? "agora" : s < 60 ? s + " s" : s < 3600 ? Math.round(s / 60) + " min" : (s / 3600).toFixed(1) + " h"; };
+        var MODE_TXT = { DEMO: "DEMO — capital virtual, só regista o lucro previsto.", PAPER: "PAPEL — cotações reais, nenhuma ordem (equivalente ao antigo DRY_RUN).", LIVE_DEMO: "LIVE-DEMO — corre o fluxo LIVE completo (saldo → ordens → execução simulada no livro real com fills parciais → reconciliação) contra capital virtual. Nenhuma ordem real é enviada.", LIVE: "LIVE — ordens reais." };
+        function badges() {
+          var live = J.live && J.live(), now = Date.now(), t = J.t || {};
+          var simMode = !H || !H.mode || !H.mode.realOrders;
+          each('[data-bd="fixo-sim"]', function (el) { setBd(el, "sim"); });
+          each('[data-bd="estado"]', function (el) { live && H ? (now - lastOk > 60000 ? setBd(el, "old") : setBd(el, "real")) : setBd(el, "na"); });
+          each('[data-bd="saldos"]', function (el) { if (!live) return setBd(el, "sim", null, "Saldo virtual da demonstração"); if (t.balErr > t.bal) return setBd(el, "na"); setBd(el, now - t.bal > 90000 ? "old" : "real", null, "Saldos reais lidos das corretoras"); });
+          each('[data-bd="ops"]', function (el) { if (!live) return setBd(el, "sim"); if (t.opsErr > t.ops || !t.ops) return setBd(el, t.ops ? "old" : "na"); setBd(el, now - t.ops > 30000 ? "old" : "real", null, "Cotações reais do servidor; lucro líquido com VWAP, taxas, slippage e reequilíbrio"); });
+          each('[data-bd="hist"]', function (el) { setBd(el, "sim", live && !simMode ? "REAL" : "SIMULADO", "Registos de simulação (DEMO / PAPEL / LIVE-DEMO)"); if (live && !simMode) el.className = "x-bd x-bd--real"; });
+          each('[data-bd="autobot"]', function (el) { if (!live || !H) return setBd(el, "sim"); simMode ? setBd(el, "sim", "SIMULADO · " + (H.mode.current === "LIVE_DEMO" ? "LIVE-DEMO" : H.mode.current)) : setBd(el, "real", "ORDENS REAIS"); });
+          each('[data-bd="risco"]', function (el) { live ? setBd(el, "real", "SERVIDOR", "Os limites guardam-se no servidor") : setBd(el, "sim"); });
+          var m = $("bdMode");
+          if (!live || !H) setBd(m, "sim", "SIMULADO", "Modo Demo na página");
+          else if (simMode) setBd(m, "sim", "SIMULADO · " + (H.mode.current === "LIVE_DEMO" ? "LIVE-DEMO · capital virtual" : H.mode.label), H.mode.liveBlocked || "");
+          else setBd(m, "real", "ORDENS REAIS");
+        }
+        function renderModes() {
+          var cur = H && H.mode ? H.mode.current : null;
+          each("#modeSel button", function (b) {
+            b.setAttribute("aria-pressed", String(b.dataset.m === cur));
+            if (b.dataset.m === "LIVE") { var ok = H && H.mode && !H.mode.liveBlocked; b.disabled = !ok; b.title = ok ? "Ordens reais" : (H && H.mode && H.mode.liveBlocked) || "Bloqueado"; }
+          });
+          $("modeTxt").textContent = cur ? MODE_TXT[cur] + (H.mode.liveBlocked ? " · " + H.mode.liveBlocked + "." : "") : "";
+          setBd($("modeNote"), H && H.mode && H.mode.realOrders ? "real" : "sim", H && H.mode && H.mode.realOrders ? "ORDENS REAIS" : "SIMULADO · capital virtual");
+        }
+        function renderEst() {
+          var on = J.live && J.live() && H;
+          $("estOn").hidden = !on; $("estOff").hidden = !!on;
+          badges();
+          if (!on) return;
+          renderModes();
+          var a = H.autobot || {}, st = a.enabled ? (H.stopped ? "PARAGEM DE EMERGÊNCIA" : a.paused ? "EM PAUSA" : "A CORRER") : "PARADO";
+          setBd($("abSt"), H.stopped ? "old" : a.enabled && !a.paused ? "sim" : "na", st + (a.enabled && !H.mode.realOrders ? " · SIMULADO" : ""), a.lastAction ? (a.lastAction.message || "") : "");
+          var q = H.quotes || {}, o = H.opportunities || {}, db = H.db || {}, rk = H.risk || {}, dd = (H.simulation && H.simulation.dedupe) || {};
+          var K = [["Pares ativos", H.activePairs, (H.symbols || []).concat(H.fiatSymbols || []).join(", ")], ["Última cotação", q.lastQuoteAgeSec == null ? "—" : q.lastQuoteAgeSec + " s", "máx. " + n2(q.maxQuoteAgeMs / 1000, 0) + " s · descartadas " + (q.staleDiscards || 0)],
+            ["Oportunidades", (o.passing || 0) + " / " + (o.count || 0), "passam filtros / analisadas · fiat " + (o.fiatPassing || 0)], ["Base de dados", H.storage === "postgres" ? (db.ready && db.ok !== false ? "OK" : "FALHA") : "ficheiros", H.storage === "postgres" ? "Postgres" + (db.lastError ? " · " + db.lastError : "") : "sem DATABASE_URL"],
+            ["Perda hoje (UTC)", n2(rk.pnlToday, 4), "limite " + (rk.dailyLossLimit ? "−" + rk.dailyLossLimit : "desligado") + (rk.lossLimitHit ? " · ATINGIDO" : "")], ["Exposição máx.", rk.maxExposurePerExchange ? rk.maxExposurePerExchange + " / corretora" : "desligado", "em simultâneo: " + rk.maxConcurrent],
+            ["Repetições ignoradas", dd.skipped || 0, "mesmo livro não conta 2× (cooldown " + (dd.cooldownSec || "—") + " s)"], ["Servidor no ar", ago(H.bootAt), "versão " + H.version]];
+          $("estKpi").innerHTML = K.map(function (k) { return '<div class="card"><span class="lbl">' + e(k[0]) + '</span><p class="fig">' + e(k[1]) + '</p><p class="sub">' + e(k[2]) + "</p></div>"; }).join("");
+          $("exStBody").innerHTML = (H.exchanges || []).map(function (x) {
+            var k = x.status === "ok" ? "real" : x.status === "desatualizado" ? "old" : "na";
+            return "<tr><td>" + e(x.id) + "</td><td>" + (x.keys ? "✓" : "—") + '</td><td><span class="x-bd ' + BD[k][0] + '">' + e(x.status === "ok" ? "OK" : x.status.toUpperCase()) + "</span></td><td>" + e(x.circuit) + '</td><td class="x-r">' + (x.latencyMs == null ? "—" : x.latencyMs + " ms") + '</td><td class="x-r">' + (x.lastQuoteAgeSec == null ? "—" : x.lastQuoteAgeSec + " s") + '</td><td class="x-r">' + (x.errorCount || 0) + "</td><td>" + e((x.lastError || "").slice(0, 90)) + "</td></tr>";
+          }).join("");
+          var al = H.alerts || [];
+          $("alList").innerHTML = al.length ? al.map(function (x) { return '<li class="' + e(x.level) + '"><b>' + e(x.level.toUpperCase()) + "</b> · " + e(x.message) + (x.count > 1 ? " (×" + x.count + ")" : "") + ' <small class="sub">' + ago(x.lastAt) + "</small></li>"; }).join("") : "<li>Sem alertas ativos.</li>";
+          if (AB && AB.liveDemo) {
+            var bal = AB.liveDemo.balances || {}, ids = Object.keys(bal);
+            $("demoBody").innerHTML = ids.length ? ids.map(function (id) { var b = bal[id] || {}; var oth = Object.keys(b).filter(function (c) { return c !== "USDT"; }).map(function (c) { return c + " " + n2(b[c]); }).join(" · "); return "<tr><td>" + e(id) + '</td><td class="x-r">' + n2(b.USDT) + '</td><td class="x-r">' + e(oth || "—") + "</td></tr>"; }).join("") : '<tr><td colspan="3">Ainda sem capital semeado (aparece quando as corretoras com chaves são lidas).</td></tr>';
+            var s = AB.liveDemo.stats || {};
+            $("demoTxt").textContent = "Capital virtual: " + AB.liveDemo.capitalPerExchangeUsdt + " USDT por corretora (e o equivalente em cada moeda). Desde " + (s.since ? new Date(s.since).toLocaleString("pt-PT") : "—") + ": " + (s.trades || 0) + " executadas, " + (s.partial || 0) + " parciais, " + (s.notFilled || 0) + " sem fill, " + (s.rebalances || 0) + " reequilíbrios · P&L simulado " + n2(s.pnl, 4) + " USDT.";
+          }
+        }
+        var seenAl = {};
+        function poll() {
+          if (!(J.live && J.live())) { H = null; renderEst(); return; }
+          J.api("GET", "/api/health", null, 15000).then(function (h) {
+            if (!h || !h.mode) { H = null; $("estOff").textContent = "O painel de estado é só para o dono do servidor (entre com o token de acesso)."; return; }   /* sessão de cliente */
+            H = h; lastOk = Date.now();
+            (h.alerts || []).forEach(function (a) { var k = a.code + a.at; if (!seenAl[k] && J.notify) { seenAl[k] = 1; J.notify("sys", (a.level === "critico" ? "⛔ " : "⚠ ") + e(a.message)); } });
+            return J.api("GET", "/api/autobot", null, 15000).then(function (ab) { AB = ab; }, function () {});
+          }).catch(function () {}).then(renderEst);
+        }
+        function act(path, body, okMsg, confirmMsg) {
+          if (!(J.live && J.live())) { J.toast("🔒 Ligue o servidor primeiro (REAL → Testar ligação)"); return; }
+          if (confirmMsg && !window.confirm(confirmMsg)) return;
+          J.api("POST", path, body, 15000).then(function () { J.toast(okMsg); poll(); }).catch(function (err) { J.toast("✖ " + err.message); poll(); });
+        }
+        $("modeSel").addEventListener("click", function (ev) {
+          var b = ev.target.closest("button"); if (!b || b.disabled) return;
+          if (b.dataset.m === "LIVE") { act("/api/mode", { mode: "LIVE" }, "Modo LIVE ativo — ORDENS REAIS", "ATENÇÃO: LIVE envia ordens reais com dinheiro real. Confirmar?"); return; }
+          act("/api/mode", { mode: b.dataset.m }, "Modo " + b.textContent.trim() + " ativo (simulado)");
+        });
+        $("abStart").addEventListener("click", function () { act("/api/autobot/control", { action: "start" }, "▶ Autobot iniciado no servidor"); });
+        $("abPause").addEventListener("click", function () { act("/api/autobot/control", { action: "pause" }, "⏸ Autobot em pausa"); });
+        $("abResume").addEventListener("click", function () { act("/api/autobot/control", { action: "resume" }, "⏯ Autobot retomado"); });
+        $("abStop").addEventListener("click", function () { act("/api/autobot/control", { action: "stop" }, "■ Autobot parado"); });
+        $("abEmg").addEventListener("click", function () { act("/api/autobot/control", { action: "emergency" }, "⛔ Paragem de emergência no servidor", "PARAGEM DE EMERGÊNCIA no servidor: desliga o Autobot e bloqueia todas as operações até «Retomar». Confirmar?"); });
+        $("demoSrvReset").addEventListener("click", function () { act("/api/demo/reset", {}, "Capital virtual reposto", "Repor o capital virtual LIVE-DEMO (" + (AB && AB.liveDemo ? AB.liveDemo.capitalPerExchangeUsdt : 125) + " USDT por corretora)?"); });
+        $("alRefresh").addEventListener("click", function () { poll(); J.toast("A atualizar…"); });
+        $("rkSave").addEventListener("click", function () {
+          var num = function (id) { return parseFloat(String($(id).value).replace(",", ".")); };
+          var risk = { dailyLossLimit: $("rkStopSw").getAttribute("aria-checked") === "true" ? num("rkStop") : 0, maxExposurePerExchange: num("rkExp"), maxConcurrent: num("rkConc") };
+          var filters = { maxSlippagePct: num("rkSlip") };
+          act("/api/settings", { risk: risk, filters: filters }, "✅ Limites de risco guardados no servidor");
+        });
+        J.onConnect = function () { setTimeout(poll, 300); };
+        setInterval(poll, 15000); setInterval(badges, 5000);
+        badges(); renderEst();
       })();
     </script>
     <script>

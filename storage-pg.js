@@ -231,6 +231,12 @@ function createPgStore({ url, ssl = true, flushMs = 2500, log = console }) {
     return (await q(`SELECT to_char(day,'YYYY-MM-DD') AS day, uid, type, status, n, net_profit FROM daily_stats ORDER BY day DESC LIMIT 20000`)).rows
       .map(x => ({ day: x.day, uid: x.uid, type: x.type, status: x.status, n: Number(x.n), netProfit: Number(x.net_profit) }));
   }
+  // 2.1.0: registos desde uma data (para o backtest), mais antigos primeiro
+  async function tradesSince(since, types = null, limit = 20000) {
+    const r = await q(`SELECT data FROM trades WHERE uid='' AND at >= $1 ORDER BY at ASC, id ASC LIMIT $2`, [since, Math.min(Math.max(Number(limit) || 20000, 1), 50000)]);
+    const rows = r.rows.map(x => x.data);
+    return Array.isArray(types) ? rows.filter(t => types.includes(t.type ?? null)) : rows;
+  }
   async function ping() { const t = Date.now(); await q('SELECT 1'); return Date.now() - t; }
   function status() {
     return { ready: st.ready, ok: st.ok, lastOk: st.lastOk, lastError: st.lastError, lastFlushAt: st.lastFlushAt, flushes: st.flushes, writes: st.writes,
@@ -239,7 +245,7 @@ function createPgStore({ url, ssl = true, flushMs = 2500, log = console }) {
   }
   async function close() { clearTimeout(flushTimer); flushTimer = null; await flush().catch(() => {}); await pool.end(); }
 
-  return { init, isEmpty, importLegacy, loadAll, queueTrade, setSetting, putKey, delKey, setProviders, flush, refreshDailyStats, dailyStats, allDailyStats, prune, counts, ping, status, state: st, close, tradeKey };
+  return { tradesSince, init, isEmpty, importLegacy, loadAll, queueTrade, setSetting, putKey, delKey, setProviders, flush, refreshDailyStats, dailyStats, allDailyStats, prune, counts, ping, status, state: st, close, tradeKey };
 }
 
 module.exports = { createPgStore, tradeKey, cleanUrl };

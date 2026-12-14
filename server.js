@@ -10,8 +10,13 @@ const ccxt = require('ccxt');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+// 2.1.0: módulos novos (ficheiros na raiz, compatível com o repositório "plano" do GitHub)
+const core = require('./jet7-core');
+const risk = require('./jet7-risk');
+const guard = require('./jet7-guard');
+guard.patchConsole();   // nenhum segredo (chaves, tokens, DATABASE_URL) sai nos logs
 
-const VERSION = '2.0.4';
+const VERSION = '2.1.0';
 const PORT = process.env.PORT || 8080;
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 const MASTER_KEY = process.env.MASTER_KEY || '';
@@ -26,7 +31,40 @@ const FIAT_SYMBOLS = (process.env.FIAT_SYMBOLS || 'USDT/BRL').split(',').map(s =
 const COINS = [...new Set(SYMBOLS.flatMap(s => s.split('/')))];
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim());
 
-const DATA_DIR = path.join(__dirname, 'data');
+// ---------- 2.1.0: modos, filtros, risco e monitorização (todos configuráveis por variáveis de ambiente) ----------
+const ENV = process.env;
+const LIVE_ARMED = String(ENV.LIVE_ARMED ?? 'false').toLowerCase() === 'true';          // LIVE real só com DRY_RUN=false E LIVE_ARMED=true
+const DEFAULT_MODE = risk.normMode(ENV.JET7_MODE) || 'LIVE_DEMO';                       // modo por omissão depois do deploy
+const DEMO_CAPITAL_USDT = core.num(ENV.DEMO_CAPITAL_USDT, 125);                         // capital virtual por corretora com chaves (por moeda)
+// substituições: 'binance:BRL:700,bitget:USDT:300'
+const DEMO_CAPITAL = Object.fromEntries(String(ENV.DEMO_CAPITAL || '').split(',').map(x => x.trim().split(':')).filter(p => p.length === 3 && Number(p[2]) >= 0).map(p => [p[0].toLowerCase() + '|' + p[1].toUpperCase(), Number(p[2])]));
+const ENV_FILTERS = core.loadFilters(ENV);
+const RISK_DEFAULTS = {
+  dailyLossLimit: core.num(ENV.DAILY_LOSS_LIMIT_USDT, 10),            // 0 = desligado
+  maxExposurePerExchange: core.num(ENV.MAX_EXPOSURE_PER_EXCHANGE, 500), // 0 = desligado
+  maxConcurrent: core.num(ENV.MAX_CONCURRENT_ORDERS, 1)
+};
+const SIM_DEDUPE_COOLDOWN_SEC = core.num(ENV.SIM_DEDUPE_COOLDOWN_SEC, 300), SIM_DEDUPE_TOL_BPS = core.num(ENV.SIM_DEDUPE_TOL_BPS, 2);
+const DEX_WATCH_ENABLED = String(ENV.DEX_WATCH_ENABLED ?? 'false').toLowerCase() === 'true';   // CEX only: vigilância DEX desligada
+const DEPEG_ALERT_PCT = core.num(ENV.DEPEG_ALERT_PCT, 0.5);
+const STALE_ALERT_SEC = core.num(ENV.STALE_ALERT_SEC, 120);
+const STABLECOINS = (ENV.STABLECOINS || guard.STABLE_DEFAULT.join(',')).split(',').map(s => s.trim().toUpperCase()).filter(Boolean);
+const RT_DEFAULT = { mode: DEFAULT_MODE, filters: {}, risk: {} };
+let RT = { ...RT_DEFAULT };                                 // definições de execução guardadas (settings 'runtime')
+const filters = () => ({ ...ENV_FILTERS, ...core.sanitizeFilters(RT.filters) });
+const modeInfo = () => risk.resolveMode({ requested: RT.mode, dryRun: DRY_RUN, liveArmed: LIVE_ARMED, fallback: 'LIVE_DEMO' });
+const realOrdersAllowed = () => modeInfo().realOrders === true;   // ÚNICA porta para ordens reais
+const SIM = () => !realOrdersAllowed();                    // true = simulação (DEMO, PAPER, LIVE_DEMO ou LIVE bloqueado)
+const riskMgr = new risk.RiskManager(RISK_DEFAULTS);
+const breaker = new risk.CircuitBreaker({ threshold: core.num(ENV.CB_THRESHOLD, 5), cooldownMs: core.num(ENV.CB_COOLDOWN_SEC, 300) * 1000 });
+const idem = new risk.IdempotencyStore({ ttlMs: 15 * 60000 });
+const alerts = new guard.AlertCenter();
+const simDedupe = new core.SimDedupe({ cooldownMs: SIM_DEDUPE_COOLDOWN_SEC * 1000, priceTolBps: SIM_DEDUPE_TOL_BPS });
+let ledger = new risk.VirtualLedger();                     // capital virtual LIVE-DEMO / DEMO
+let demoStats = { trades: 0, partial: 0, notFilled: 0, aborted: 0, pnl: 0, rebalances: 0, rebalanceCost: 0, since: new Date().toISOString() };
+const qstats = { staleDiscards: 0, lastBookAt: {} };       // cotações descartadas por idade e última cotação por corretora
+
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');   // 2.1.0: DATA_DIR opcional (testes)
 const KEYS_FILE = path.join(DATA_DIR, 'keys.enc.json');
 const HIST_FILE = path.join(DATA_DIR, 'history.json');
 fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -105,7 +143,7 @@ const hasKeys = id => !!ownerKeys()[id] || !!envCreds(id).apiKey;
 
 // carrega mercados UMA corretora de cada vez e guarda só os pares do JET7 (poupa centenas de MB no Render Free)
 let marketLock = Promise.resolve();
-const KEEP_COINS = () => new Set(SYMBOLS.flatMap(x => x.split('/')).concat(['BNB', 'KCS', 'MX', 'GT', 'BGB']));
+const KEEP_COINS = () => new Set(SYMBOLS.flatMap(x => x.split('/')).concat(['BNB', 'KCS', 'MX', 'GT', 'BGB'], STABLECOINS));   // 2.1.0: + lista de stablecoins (só X/USDT spot)
 async function ensureMarkets(ex) {
   if (ex.markets) return ex.markets;
   const run = marketLock.then(async () => {
@@ -128,8 +166,9 @@ async function ensureMarkets(ex) {
 const marketFail = {}; // corretora indisponível (ex.: bloqueio regional) -> tenta de novo após 60s
 async function supports(id, symbol) {
   if (marketFail[id] && Date.now() - marketFail[id] < 60000) return false;
+  if (breaker.isOpen(id)) return false;                  // 2.1.0: disjuntor aberto = corretora fora das rotas
   try { const m = await ensureMarkets(client(id)); delete marketFail[id]; return !!m[symbol]; }
-  catch (e) { marketFail[id] = Date.now(); console.warn(`[${id}] mercados indisponíveis: ${e.message.slice(0, 120)}`); return false; }
+  catch (e) { marketFail[id] = Date.now(); breaker.failure(id, e); console.warn(`[${id}] mercados indisponíveis: ${e.message.slice(0, 120)}`); return false; }
 }
 
 // desconto de taxa por pagar com o token da corretora (BNB, KCS, MX, GT). Só afeta o cálculo/simulação.
@@ -153,7 +192,7 @@ async function refreshToken(id) {
   const t = FEE_TOKEN[id], c = tokenBal[id];
   if (!t || !hasKeys(id) || (c && Date.now() - c.at < 600000)) return;
   try { const b = await client(id).fetchBalance(); tokenBal[id] = { at: Date.now(), amount: Number(b.free?.[t] ?? b.total?.[t] ?? 0) }; }
-  catch (e) { tokenBal[id] = { at: Date.now(), amount: c?.amount ?? 0, error: e.message.slice(0, 120) }; }
+  catch (e) { tokenBal[id] = { at: Date.now(), amount: c?.amount ?? 0, error: guard.redact(e.message).slice(0, 120) }; }
 }
 const discountOn = id => FEE_DISCOUNT && !!FEE_MULT[id] && (tokenBal[id]?.amount || 0) > 0;
 async function _refreshFees(id) {
@@ -180,7 +219,7 @@ async function _refreshFees(id) {
     }
     accountFees[id] = { at: Date.now(), fees, makers, gtDiscount };
   } catch (e) {
-    accountFees[id] = { at: Date.now(), fees: accountFees[id]?.fees || {}, makers: accountFees[id]?.makers || {}, error: e.message.slice(0, 160) };
+    accountFees[id] = { at: Date.now(), fees: accountFees[id]?.fees || {}, makers: accountFees[id]?.makers || {}, error: guard.redact(e.message).slice(0, 160) };
   }
 }
 // taxas fixas por corretora/par (ex.: OKX Brasil cobra 0,40% taker em pares BRL). Formato: corretora:PAR:taxa,...
@@ -225,76 +264,79 @@ function makerVariant(bb, sb, fb, fs_, mb, ms, amount) {
   return out[0] || null;
 }
 
-// preço médio para encher `amount` no livro (inclui slippage real) e o pior preço tocado
-function walk(levels, amount) {
-  let left = amount, cost = 0, worst = null;
-  for (const [p, q] of levels) {
-    const take = Math.min(left, q);
-    cost += take * p; left -= take; worst = p;
-    if (left <= 1e-12) break;
-  }
-  if (left > 1e-12) return null; // livro sem profundidade suficiente
-  return { avg: cost / amount, worst };
-}
+// preço médio (VWAP) para encher `amount` no livro (inclui slippage real) e o pior preço tocado — 2.1.0: jet7-core.vwap
+function walk(levels, amount) { const r = core.vwap(levels, amount); return r ? { avg: r.avg, worst: r.worst } : null; }
 
+// 2.1.0: custo de reequilíbrio amortizado por operação (moeda de cotação). Por omissão: 2 transferências por ciclo de SIM_INV_OPS operações.
+const rebalPerOp = () => core.num(ENV.REBALANCE_COST_PER_OP, 2 * SIM_REBAL_FEE / Math.max(SIM_INV_OPS, 1));
+// lucro líquido = VWAP venda − VWAP compra − taxas taker − slippage estimado − reequilíbrio (jet7-core.computeRoute)
 function calcRoute(bb, sb, fb, fs_, amount) {
-  const buy = walk(bb.asks, amount), sell = walk(sb.bids, amount);
-  if (!buy || !sell) return null;
-  const spend = amount * buy.avg, feeBuy = spend * fb;
-  const gross = amount * sell.avg, feeSell = gross * fs_;
-  const cost = spend + feeBuy, revenue = gross - feeSell, net = revenue - cost;
-  return { buy, sell, spend, feeBuy, gross, feeSell, cost, revenue, net, netPct: (net / cost) * 100 };
+  return core.computeRoute(bb, sb, amount, { feeBuy: fb, feeSell: fs_, slippageBufferPct: filters().slippageBufferPct, rebalanceCost: rebalPerOp() });
 }
 
 // livro partilhado: cada corretora+par é lido uma vez a cada 3 s, mesmo que entre em várias rotas (menos memória e pedidos)
+// 2.1.0: guarda quando chegou (fetchedAt), mede a latência e alimenta o disjuntor por corretora
 const bookCache = new Map();
-function bookOf(id, symbol) {
+function bookOf(id, symbol, fresh = false) {
   const k = id + '|' + symbol, c = bookCache.get(k);
-  if (c && Date.now() - c.at < 3000) return c.p;
-  const p = client(id).fetchOrderBook(symbol, 20).then(ob => ({ bids: ob.bids.slice(0, 20), asks: ob.asks.slice(0, 20), timestamp: ob.timestamp }));
+  if (!fresh && c && Date.now() - c.at < 3000) return c.p;
+  const t0 = Date.now();
+  const p = client(id).fetchOrderBook(symbol, 20).then(ob => {
+    const now = Date.now(); breaker.success(id, now - t0); qstats.lastBookAt[id] = now;
+    return { bids: ob.bids.slice(0, 20), asks: ob.asks.slice(0, 20), timestamp: ob.timestamp, fetchedAt: now };
+  }, e => { breaker.failure(id, e); throw e; });
   bookCache.set(k, { at: Date.now(), p }); p.catch(() => bookCache.delete(k));
   if (bookCache.size > 300) for (const [kk, v] of bookCache) if (Date.now() - v.at > 10000) bookCache.delete(kk);
   return p;
 }
-async function quote(buyId, sellId, symbol, amount) {
+const bookAgeMs = (...books) => Math.max(...books.map(b => core.quoteAge(b).effectiveMs));
+async function quote(buyId, sellId, symbol, amount, opts = {}) {
   const bx = client(buyId), sx = client(sellId);
   await Promise.all([ensureMarkets(bx), ensureMarkets(sx)]);
   await Promise.all([refreshFees(buyId), refreshFees(sellId)]);
-  const [bb, sb] = await Promise.all([bookOf(buyId, symbol), bookOf(sellId, symbol)]);
+  const [bb, sb] = await Promise.all([bookOf(buyId, symbol, !!opts.fresh), bookOf(sellId, symbol, !!opts.fresh)]);
+  const F = filters();
+  // 2.1.0: cotações antigas são descartadas (MAX_QUOTE_AGE_MS)
+  const ageMs = bookAgeMs(bb, sb);
+  if (ageMs > F.maxQuoteAgeMs) { qstats.staleDiscards++; return null; }
   const fb = takerFee(bx, symbol), fs_ = takerFee(sx, symbol);
   const r = calcRoute(bb, sb, fb, fs_, amount);
   if (!r) return null;
   const mb = makerFee(bx, symbol), ms = makerFee(sx, symbol), mv = makerVariant(bb, sb, fb, fs_, mb, ms, amount);
-  // maior quantidade (até MAX_ORDER_QUOTE) que ainda dá lucro líquido >= mínimo, com os livros atuais
-  // tamanho (até MAX_ORDER_QUOTE) que dá o MAIOR lucro em USDT com lucro líquido >= mínimo
-  const hiAmt = MAX_ORDER_QUOTE / Math.max(bb.asks[0]?.[0] || 1, 1e-9);
+  // tamanho (até ao máximo por trade) que dá o MAIOR lucro com lucro líquido >= mínimo e dentro dos filtros
+  const hiAmt = Math.min(MAX_ORDER_QUOTE, F.maxPerTrade) / Math.max(bb.asks[0]?.[0] || 1, 1e-9);
   let lo = 0, best = null;
   for (let i = 1; i <= 40; i++) {
     const amt = hiAmt * i / 40, m = calcRoute(bb, sb, fb, fs_, amt);
-    if (m && m.netPct >= MIN_PROFIT_PCT && (!best || m.net > best.net)) { best = m; lo = amt; }
+    if (m && core.checkFilters(m, F, { quoteAgeMs: ageMs, exchangesForSymbol: opts.exchangesForSymbol }).ok && (!best || m.net > best.net)) { best = m; lo = amt; }
   }
+  const chk = core.checkFilters(r, F, { quoteAgeMs: ageMs, exchangesForSymbol: opts.exchangesForSymbol });
   const q = symbol.split('/')[1];
   return {
     symbol, buyExchange: buyId, sellExchange: sellId, amount,
     buyPrice: r.buy.avg, sellPrice: r.sell.avg, buyLimit: r.buy.worst, sellLimit: r.sell.worst,
-    grossPct: (r.sell.avg / r.buy.avg - 1) * 100,
-    netPct: r.netPct, netProfit: r.net, quote: q,
+    grossPct: r.grossSpreadPct,                 // spread bruto no topo do livro (informativo, NÃO é lucro)
+    vwapSpreadPct: r.vwapSpreadPct, slippagePct: r.slippagePct, depthQuote: r.depthQuote,
+    netPct: r.netPct, netProfit: r.net, quote: q, quoteAgeMs: ageMs, filters: chk,
+    sig: core.bookSignature(bb, sb),
     fees: { buy: fb, sell: fs_, buyMaker: mb, sellMaker: ms },
-    maker: mv ? { side: mv.side, limitPrice: mv.limitPrice, bookSpreadPct: mv.bookSpreadPct, realistic: mv.realistic, invest: mv.cost, revenue: mv.revenue, netProfit: mv.net, netPct: mv.netPct, meetsMin: mv.netPct >= MIN_PROFIT_PCT,
+    maker: mv ? { side: mv.side, limitPrice: mv.limitPrice, bookSpreadPct: mv.bookSpreadPct, realistic: mv.realistic, invest: mv.cost, revenue: mv.revenue, netProfit: mv.net, netPct: mv.netPct, meetsMin: mv.netPct >= minPct(),
       note: `Ordem limitada na ${mv.side} a ${mv.limitPrice} — só lucra se for executada; a outra ponta a mercado` } : null,
     // previsão em valores, antes de qualquer ordem
     preview: {
       invest: r.cost, revenue: r.revenue, grossProfit: r.gross - r.spend,
-      feesTotal: r.feeBuy + r.feeSell, netProfit: r.net, netPct: r.netPct,
-      meetsMin: r.netPct >= MIN_PROFIT_PCT, minProfitPct: MIN_PROFIT_PCT,
+      feesTotal: r.fees, slippageCost: r.slippageCost, rebalanceCost: r.rebalanceCost, netProfit: r.net, netPct: r.netPct,
+      meetsMin: chk.ok, minProfitPct: minPct(), rejected: chk.reasons,
       maxAmount: best ? lo : 0, maxInvest: best ? best.cost : 0, maxNetProfit: best ? best.net : 0
     }
   };
 }
+const minPct = () => filters().minNetPct;
 
 // ---------- app ----------
 const app = express();
 app.disable('x-powered-by');
+app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY'); next(); });
 app.use(express.json({ limit: '50kb' }));
 app.use(cors({ origin: ALLOWED_ORIGINS.includes('*') ? true : ALLOWED_ORIGINS }));
 // 2.0.0: a página JET7 (PWA) é servida pelo próprio servidor, no mesmo endereço. /api, /client e /public/* continuam a ser a API.
@@ -376,26 +418,69 @@ async function dexWatchTick() {
     dexWatch.alerts = dexWatch.alerts.slice(0, 50);
   } catch (e) { dexWatch.error = e.message; }
 }
-setTimeout(dexWatchTick, 15000); setInterval(dexWatchTick, DEX_EVERY_MIN * 60000);
+// 2.1.0: JET7 é só CEX — a vigilância DEX fica DESLIGADA por omissão (DEX_WATCH_ENABLED=true volta a ligá-la)
+if (DEX_WATCH_ENABLED) { setTimeout(dexWatchTick, 15000); setInterval(dexWatchTick, DEX_EVERY_MIN * 60000); }
 // só dados públicos de mercado (sem saldos nem chaves): pode ser lido sem token, para alertas externos
-app.get('/public/dex-watch', (req, res) => res.json({ ok: true, version: VERSION, ...dexWatch, routes: dexWatch.routes.map(r => ({ ...r, grossPct: +r.grossPct.toFixed(4), netPct: +r.netPct.toFixed(4), netUsdt: +r.netUsdt.toFixed(4) })) }));
+app.get('/public/dex-watch', (req, res) => res.json({ ok: true, version: VERSION, enabled: DEX_WATCH_ENABLED, ...dexWatch, routes: dexWatch.routes.map(r => ({ ...r, grossPct: +r.grossPct.toFixed(4), netPct: +r.netPct.toFixed(4), netUsdt: +r.netUsdt.toFixed(4) })) }));
 
+// 2.1.0: limites de pedidos + token comparado em tempo constante (sem revelar o tamanho) + bloqueio após tentativas falhadas
+const apiLimiter = new guard.RateLimiter({ windowMs: 60000, max: core.num(ENV.RATE_API_PER_MIN, 240) });
+const adminLimiter = new guard.RateLimiter({ windowMs: 60000, max: core.num(ENV.RATE_ADMIN_PER_MIN, 30) });
+const authFailLimiter = new guard.RateLimiter({ windowMs: 10 * 60000, max: core.num(ENV.AUTH_FAIL_MAX, 10) });
+const publicLimiter = new guard.RateLimiter({ windowMs: 10 * 60000, max: core.num(ENV.RATE_PUBLIC_PAY_PER_10MIN, 10) });
+// rotas de administração (alteram estado, mexem em chaves, pagamentos ou contas): limite mais apertado
+const ADMIN_RE = /^\/api\/(keys|users|payments|licenses|backup|mode|settings|autobot|stop|resume|execute|gate|bitget|demo|alerts\/ack)/;
 app.use('/api', (req, res, next) => {
+  const ip = guard.clientIp(req);
+  if (authFailLimiter.count(ip) >= authFailLimiter.max) return res.status(429).json({ ok: false, error: 'Demasiadas tentativas com token inválido. Espere 10 minutos.' });
   const h = req.headers.authorization || '';
   const t = h.startsWith('Bearer ') ? h.slice(7) : '';
-  const a = Buffer.from(t), b = Buffer.from(ACCESS_TOKEN);
-  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ ok: false, error: 'Token inválido' });
+  if (!guard.safeEqual(t, ACCESS_TOKEN)) { authFailLimiter.hit(ip); return res.status(401).json({ ok: false, error: 'Token inválido' }); }
+  const lim = (ADMIN_RE.test(req.originalUrl) && req.method !== 'GET') ? adminLimiter : apiLimiter;
+  const r = lim.hit(ip);
+  if (!r.ok) { res.setHeader('Retry-After', String(r.retryAfterSec)); return res.status(429).json({ ok: false, error: 'Demasiados pedidos. Tente mais tarde.' }); }
   next();
 });
-const wrap = fn => (req, res) => fn(req, res).catch(e => res.status(500).json({ ok: false, error: e.message }));
+// erros devolvidos ao cliente nunca levam segredos (as mensagens do ccxt podem trazer URLs assinados)
+const wrap = fn => (req, res) => fn(req, res).catch(e => res.status(500).json({ ok: false, error: guard.redact(e.message) }));
+const EX_OK = id => typeof id === 'string' && EXCHANGES.includes(id);
 
-app.get('/api/health', wrap(async (req, res) => {
-  res.json({ ok: true, version: VERSION, dryRun: DRY_RUN, feeDiscount: FEE_DISCOUNT ? Object.fromEntries(Object.keys(FEE_TOKEN).map(id => [id, { token: FEE_TOKEN[id], balance: tokenBal[id]?.amount ?? null, active: discountOn(id), mult: FEE_MULT[id] }])) : false, stopped: STOPPED, symbols: SYMBOLS,
+// 2.1.0: saúde detalhada — corretoras (chaves, último sucesso, latência, erros, disjuntor), idade das cotações,
+// pares ativos, oportunidades, BD, Autobot (modo e estado) e alertas ativos
+function exchangeStatus() {
+  const now = Date.now();
+  return EXCHANGES.map(id => {
+    const b = breaker.snapshot(id), last = qstats.lastBookAt[id];
+    return { id, keys: hasKeys(id), ...b, lastQuoteAgeSec: last ? Math.round((now - last) / 1000) : null,
+      marketsLoaded: !!clients[id]?.markets, marketError: marketFail[id] ? new Date(marketFail[id]).toISOString() : null,
+      feeSource: accountFees[id]?.error ? 'mercado' : (accountFees[id] ? 'conta' : 'mercado'),
+      status: b.circuit === 'aberto' ? 'indisponivel' : (!last ? 'sem dados' : (now - last > STALE_ALERT_SEC * 1000 ? 'desatualizado' : 'ok')) };
+  });
+}
+function healthPayload() {
+  const mi = modeInfo(), F = filters(), ex = exchangeStatus();
+  const lastAt = Math.max(0, ...Object.values(qstats.lastBookAt));
+  return { ok: true, version: VERSION, dryRun: DRY_RUN, liveArmed: LIVE_ARMED,
+    mode: { current: mi.mode, label: risk.MODE_LABEL[mi.mode], realOrders: mi.realOrders, liveBlocked: mi.blocked || (DRY_RUN ? 'LIVE bloqueado: DRY_RUN=true' : (!LIVE_ARMED ? 'LIVE bloqueado: falta LIVE_ARMED=true' : null)), simulated: !mi.realOrders },
+    feeDiscount: FEE_DISCOUNT ? Object.fromEntries(Object.keys(FEE_TOKEN).map(id => [id, { token: FEE_TOKEN[id], balance: tokenBal[id]?.amount ?? null, active: discountOn(id), mult: FEE_MULT[id] }])) : false, stopped: STOPPED, symbols: SYMBOLS, fiatSymbols: FIAT_ENABLED ? FIAT_SYMBOLS : [],
+    activePairs: SYMBOLS.length + (FIAT_ENABLED ? FIAT_SYMBOLS.length : 0),
+    quotes: { lastQuoteAgeSec: lastAt ? Math.round((Date.now() - lastAt) / 1000) : null, maxQuoteAgeMs: F.maxQuoteAgeMs, staleDiscards: qstats.staleDiscards },
+    opportunities: { count: (oppCache.data?.opportunities || []).length, passing: (oppCache.data?.opportunities || []).filter(o => o.preview?.meetsMin).length, fiatPassing: (fiatCache.list || []).filter(o => o.meetsMin).length, at: oppCache.at ? new Date(oppCache.at).toISOString() : null },
     memory: { rssMb: memState.rssMb, peakMb: memState.peakMb, cleanups: memState.cleanups, recycles: memState.recycles },
-    minProfitPct: MIN_PROFIT_PCT, maxOrderQuote: MAX_ORDER_QUOTE, autobot: { enabled: autobot.enabled, lastScanAt: autoState.lastScanAt, simulated: autoState.simulated, trades: autoState.trades }, historySync: { enabled: histSync.enabled && !PG, gist: !!gistId, lastOk: histSync.lastOk, lastError: histSync.lastError },
+    uptimeSec: Math.round(process.uptime()), bootAt: BOOT_AT,
+    minProfitPct: minPct(), maxOrderQuote: MAX_ORDER_QUOTE, filters: F, risk: riskMgr.state(),
+    autobot: { enabled: autobot.enabled, paused: !!autobot.paused, mode: mi.mode, lastScanAt: autoState.lastScanAt, simulated: autoState.simulated, trades: autoState.trades, lastAction: autoState.lastAction },
+    simulation: { dedupe: simDedupe.stats(), liveDemo: demoStats },
+    historySync: { enabled: histSync.enabled && !PG, gist: !!gistId, lastOk: histSync.lastOk, lastError: histSync.lastError },
     storage: STORAGE, db: PG ? db.status() : { enabled: false, fallback: GH_TOKEN ? 'gist' : 'ficheiros locais' },
-    exchanges: EXCHANGES.map(id => ({ id, keys: hasKeys(id) })) });
-}));
+    dexWatch: DEX_WATCH_ENABLED,
+    alerts: alerts.active().slice(0, 20),
+    exchanges: ex };
+}
+app.get('/api/health', wrap(async (req, res) => { res.json(healthPayload()); }));
+// alertas (depeg, cotações desatualizadas, ligação perdida, BD, limite de perda, servidor parado)
+app.get('/api/alerts', wrap(async (req, res) => res.json({ ok: true, active: alerts.active(), recent: alerts.all(50) })));
+app.post('/api/alerts/ack', wrap(async (req, res) => { const code = String(req.body?.code || ''); if (!code || code.length > 80) return res.status(400).json({ ok: false, error: 'code inválido' }); alerts.resolve(code); res.json({ ok: true }); }));
 
 // desconto GT na Gate (taxa spot 0,10% -> 0,09% em VIP0). Só muda a forma de pagar a taxa; não mexe na estratégia.
 app.get('/api/gate/gt-fee', wrap(async (req, res) => {
@@ -451,17 +536,22 @@ app.post('/api/keys', wrap(async (req, res) => {
   const { exchange, apiKey, secret, password } = req.body || {};
   if (!EXCHANGES.includes(exchange)) return res.status(400).json({ ok: false, error: 'Corretora não suportada' });
   if (!apiKey || !secret) return res.status(400).json({ ok: false, error: 'API Key e Secret são obrigatórios' });
+  if (String(apiKey).length > 512 || String(secret).length > 2048 || String(password || '').length > 256) return res.status(400).json({ ok: false, error: 'Chave demasiado longa' });
   const creds = { apiKey: String(apiKey).trim(), secret: String(secret).trim() };
   if (password) creds.password = String(password).trim();
   // valida a chave antes de guardar
   const test = new ccxt[exchange]({ enableRateLimit: true, timeout: 15000, options: spotOpts(exchange), ...creds });
-  try { await test.fetchBalance(); } catch (e) { return res.status(400).json({ ok: false, error: 'Chave recusada pela corretora: ' + e.message }); }
+  guard.addSecret(creds.apiKey); guard.addSecret(creds.secret); if (creds.password) guard.addSecret(creds.password);
+  try { await test.fetchBalance(); } catch (e) { return res.status(400).json({ ok: false, error: 'Chave recusada pela corretora: ' + guard.redact(e.message) }); }
   saveOwnerKey(exchange, enc(creds));
   delete clients[exchange];
   res.json({ ok: true });
 }));
 
+// 2.1.0: lista só a PRESENÇA das chaves (nunca a chave, o segredo ou parte deles)
+app.get('/api/keys', wrap(async (req, res) => res.json({ ok: true, keys: EXCHANGES.map(id => ({ exchange: id, configured: hasKeys(id), source: ownerKeys()[id] ? 'guardada (encriptada)' : (envCreds(id).apiKey ? 'variável de ambiente' : null) })) })));
 app.delete('/api/keys/:exchange', wrap(async (req, res) => {
+  if (!EX_OK(req.params.exchange)) return res.status(400).json({ ok: false, error: 'Corretora não suportada' });
   saveOwnerKey(req.params.exchange, null);
   delete clients[req.params.exchange]; res.json({ ok: true });
 }));
@@ -473,14 +563,15 @@ app.get('/api/balances', wrap(async (req, res) => {
       const out = { exchange: id };
       for (const c of COINS) out[c] = b.total[c] ?? 0;
       return out;
-    } catch (e) { return { exchange: id, error: e.message }; }
+    } catch (e) { return { exchange: id, error: guard.redact(e.message) }; }
   }));
   res.json({ ok: true, balances: out });
 }));
 
 let oppCache = { key: '', at: 0, data: null, pending: null };
+const amountQ = (v, d) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(n, 1e6) : d; };   // 2.1.0: validação
 app.get('/api/opportunities', wrap(async (req, res) => {
-  const amount = Number(req.query.amount) || DEFAULT_AMOUNT;
+  const amount = amountQ(req.query.amount, DEFAULT_AMOUNT);
   const key = amount + '|' + (req.query.all || '');
   if (oppCache.key === key && oppCache.data && Date.now() - oppCache.at < 5000) return res.json(oppCache.data);
   if (oppCache.key === key && oppCache.pending) return res.json(await oppCache.pending);
@@ -493,7 +584,7 @@ let makerCache = { at: 0, list: [] };
 // comparação taker × maker (simulação): as 20 rotas com maior lucro usando ordem maker numa ponta
 app.get('/api/maker-opportunities', wrap(async (req, res) => {
   if (Date.now() - makerCache.at > 15000) await scanOpps(Number(req.query.amount) || DEFAULT_AMOUNT, true);
-  res.json({ ok: true, minProfitPct: MIN_PROFIT_PCT, simulation: true, opportunities: makerCache.list.map(q => ({ id: q.id, symbol: q.symbol, buyExchange: q.buyExchange, sellExchange: q.sellExchange, amount: q.amount,
+  res.json({ ok: true, minProfitPct: minPct(), simulation: true, opportunities: makerCache.list.map(q => ({ id: q.id, symbol: q.symbol, buyExchange: q.buyExchange, sellExchange: q.sellExchange, amount: q.amount,
     taker: { netPct: q.netPct, netProfit: q.netProfit }, maker: q.maker, fees: q.fees })) });
 }));
 async function scanOpps(amount, all) {
@@ -501,15 +592,16 @@ async function scanOpps(amount, all) {
   for (const symbol of SYMBOLS) {
     const ids = [];
     for (const id of EXCHANGES) if (await supports(id, symbol)) ids.push(id);
+    if (ids.length < filters().minExchanges) continue;      // 2.1.0: par só ativo com >= MIN_EXCHANGES corretoras a responder
     const pairs = [];
     for (const a of ids) for (const b of ids) if (a !== b) pairs.push([a, b]);
-    const qs = await Promise.all(pairs.map(([a, b]) => quote(a, b, symbol, amount).catch(() => null)));
+    const qs = await Promise.all(pairs.map(([a, b]) => quote(a, b, symbol, amount, { exchangesForSymbol: ids.length }).catch(() => null)));
     for (const q of qs) if (q && (all || q.netPct > 0 || q.maker?.netPct > 0)) list.push({ id: `${symbol}:${q.buyExchange}>${q.sellExchange}`, ...q });
   }
   makerCache = { at: Date.now(), list: list.filter(q => q.maker).sort((x, y) => (y.maker.realistic - x.maker.realistic) || (y.maker.netProfit - x.maker.netProfit)).slice(0, 20) };
   // ordena pelo lucro em USDT: primeiro o maior lucro possível, depois o lucro na quantidade base
   list.sort((x, y) => (y.preview.maxNetProfit - x.preview.maxNetProfit) || (y.netProfit - x.netProfit));
-  return { ok: true, minProfitPct: MIN_PROFIT_PCT, opportunities: list.slice(0, 20) };
+  return { ok: true, minProfitPct: minPct(), filters: filters(), mode: modeInfo().mode, at: new Date().toISOString(), opportunities: list.slice(0, 20).map(({ sig, ...o }) => o) };
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -536,7 +628,7 @@ async function triQuote(id, X, amount) {
         if (w3) { const cost = qu * w1.avg, back = qx * w3.avg * (1 - f(sXT));
           out.push({ dir: 'B', path: `USDT→USDC→${X}→USDT`, legs: [{ symbol: sCT, side: 'buy', amount: qu, limit: w1.worst }, { symbol: sXC, side: 'buy', amount: usdc / w2.avg, limit: w2.worst }, { symbol: sXT, side: 'sell', amount: qx, limit: w3.worst }], cost, back }); } } }
   }
-  return out.map(o => ({ type: 'triangular', id: `TRI:${id}:${o.path}`, exchange: id, symbol: o.path, path: o.path, dir: o.dir, legs: o.legs, invest: o.cost, netProfit: o.back - o.cost, netPct: (o.back / o.cost - 1) * 100, meetsMin: (o.back / o.cost - 1) * 100 >= MIN_PROFIT_PCT }));
+  return out.map(o => ({ type: 'triangular', id: `TRI:${id}:${o.path}`, exchange: id, symbol: o.path, path: o.path, dir: o.dir, legs: o.legs, invest: o.cost, netProfit: o.back - o.cost, netPct: (o.back / o.cost - 1) * 100, meetsMin: (o.back / o.cost - 1) * 100 >= minPct() }));
 }
 let triCache = { at: 0, list: [] };
 async function scanTriangles(amount) {
@@ -553,7 +645,7 @@ async function scanTriangles(amount) {
   }
   list.sort((a, b) => b.netProfit - a.netProfit);
   triCache = { at: Date.now(), amount, list: list.slice(0, 20) };
-  return { ok: true, minProfitPct: MIN_PROFIT_PCT, opportunities: triCache.list };
+  return { ok: true, minProfitPct: minPct(), opportunities: triCache.list };
 }
 async function executeTriangle(input) {
   const send = (code, body) => ({ code, body }), source = input.source || 'manual';
@@ -565,7 +657,7 @@ async function executeTriangle(input) {
   // recalcula com os livros de agora
   const q = (await triQuote(exchange, X, amount)).find(o => o.path === wanted);
   if (!q || !q.meetsMin) { const t = { type: 'triangular', status: 'held', exchange, symbol: wanted, amount, netProfit: 0, lastNetPct: q?.netPct ?? null }; record({ source, ...t }); return send(200, { ok: true, ...t, message: 'Triangular abaixo do mínimo após recálculo — nada enviado' }); }
-  if (DRY_RUN) { const t = { type: 'triangular', status: 'dry_run', exchange, symbol: wanted, amount, netProfit: q.netProfit, netPct: q.netPct }; record({ source, ...t }); return send(200, { ok: true, ...t, message: `Simulação triangular ${wanted} na ${exchange}: lucro ${q.netProfit.toFixed(4)} USDT (${q.netPct.toFixed(3)}%) — nenhuma ordem enviada` }); }
+  if (SIM()) { const t = { type: 'triangular', status: 'dry_run', exchange, symbol: wanted, amount, netProfit: q.netProfit, netPct: q.netPct }; record({ source, ...t }); return send(200, { ok: true, ...t, message: `Simulação triangular ${wanted} na ${exchange}: lucro ${q.netProfit.toFixed(4)} USDT (${q.netPct.toFixed(3)}%) — nenhuma ordem enviada` }); }
   if (!hasKeys(exchange)) return send(400, { ok: false, error: 'Falta a chave API desta corretora' });
   // real: 3 ordens IOC em sequência, cada uma com o que a anterior realmente rendeu; se uma falhar, fica em stablecoin (sem perda relevante)
   const ex = client(exchange), orders = []; let carry = null;
@@ -577,7 +669,7 @@ async function executeTriangle(input) {
       orders.push({ leg: i + 1, symbol: L.symbol, side: L.side, filled: o.filled, price: o.average ?? o.price });
       if (!(o.filled > 0)) break;
       carry = L.side === 'buy' ? o.filled : (o.cost ?? o.filled * (o.average ?? L.limit));
-    } catch (e) { orders.push({ leg: i + 1, symbol: L.symbol, error: e.message }); break; }
+    } catch (e) { orders.push({ leg: i + 1, symbol: L.symbol, error: guard.redact(e.message) }); break; }
   }
   const done = orders.length === 3 && orders.every(o => o.filled > 0);
   const t = { type: 'triangular', status: done ? 'executed' : orders.some(o => o.filled > 0) ? 'partial' : 'aborted', exchange, symbol: wanted, amount, netProfit: done ? q.netProfit : 0, netPct: q.netPct, orders };
@@ -589,6 +681,7 @@ app.post('/api/execute-triangle', wrap(async (req, res) => { const r = await exe
 
 // 2.0.0: em modo postgres o histórico recente (1000) fica em memória e cada registo segue em lote para a tabela trades
 let memHist = [];
+const BOOT_AT = new Date().toISOString();
 const histAll = () => PG ? memHist : readJSON(HIST_FILE, []);
 function record(t) {
   const r = { at: new Date().toISOString(), ...t };
@@ -649,31 +742,109 @@ app.get('/api/preview', wrap(async (req, res) => {
   const q = await quote(buy, sell, symbol, amount);
   if (!q) return res.json({ ok: true, available: false, message: 'Livro sem profundidade suficiente para esta quantidade' });
   const p = q.preview, c = q.quote;
-  res.json({ ok: true, available: true, ...q, dryRun: DRY_RUN,
+  res.json({ ok: true, available: true, ...q, dryRun: SIM(), mode: modeInfo().mode,
     message: `Previsão: investe ${p.invest.toFixed(4)} ${c}, recebe ${p.revenue.toFixed(4)} ${c}, taxas ${p.feesTotal.toFixed(4)} ${c} → lucro líquido ${p.netProfit.toFixed(4)} ${c} (${p.netPct.toFixed(3)}%). ` +
-      (p.meetsMin ? 'Passa o mínimo.' : `Abaixo do mínimo de ${MIN_PROFIT_PCT}% — não executaria.`) +
+      (p.meetsMin ? 'Passa o mínimo.' : `Abaixo do mínimo de ${minPct()}% — não executaria.`) +
       (p.maxAmount > 0 ? ` Cabe até ${p.maxInvest.toFixed(2)} ${c} com lucro ≈ ${p.maxNetProfit.toFixed(4)} ${c}.` : '') });
 }));
 
 app.post('/api/execute', wrap(async (req, res) => {
-  const r = await executeRoute({ ...(req.body || {}), source: 'manual' });
+  // 2.1.0: chave de idempotência opcional no cabeçalho Idempotency-Key (o mesmo clique repetido não duplica a operação)
+  const ik = String(req.headers['idempotency-key'] || req.body?.idempotencyKey || '').slice(0, 120);
+  const r = await executeRoute({ ...(req.body || {}), idempotencyKey: ik ? 'manual:' + ik : null, source: 'manual' });
   res.status(r.code).json(r.body);
 }));
 
+// ---------- 2.1.0: capital virtual LIVE-DEMO ----------
+const LEDGER_FILE = path.join(DATA_DIR, 'live-demo.json');
+const FIAT_CODES = new Set(['BRL', 'EUR', 'TRY', 'USD', 'ARS', 'MXN', 'COP', 'NGN', 'ZAR', 'UAH', 'IDR', 'PLN']);
+(() => { const d = readJSON(LEDGER_FILE, null); if (d && d.ledger) { ledger = new risk.VirtualLedger(d.ledger); if (d.stats) demoStats = { ...demoStats, ...d.stats }; } })();
+let ledgerTimer = null;
+function saveLedger() {
+  clearTimeout(ledgerTimer);
+  ledgerTimer = setTimeout(() => { const v = { ledger: ledger.snapshot(), stats: demoStats, at: nowIso() }; try { writeJSON(LEDGER_FILE, v); } catch (e) {} if (PG) db.setSetting('live_demo', v); }, 1500);
+}
+// capital virtual por corretora: DEMO_CAPITAL_USDT (125) em USDT e o equivalente em cada outra moeda (USDC ≈ 125, BRL ≈ 125 × cotação)
+function seedCapital(ex, coin, usdtPerCoin) {
+  const ov = DEMO_CAPITAL[ex + '|' + coin];
+  const amt = ov != null ? ov : (coin === 'USDT' ? DEMO_CAPITAL_USDT : DEMO_CAPITAL_USDT / Math.max(usdtPerCoin || 1, 1e-9));
+  if (ledger.seed(ex, coin, amt)) saveLedger();
+}
+function seedAll() { for (const ex of EXCHANGES.filter(hasKeys)) { seedCapital(ex, 'USDT', 1); for (const s of SYMBOLS) { const [b, q] = s.split('/'); if (b !== 'USDT') seedCapital(ex, b, 1); if (q !== 'USDT') seedCapital(ex, q, 1); } } }
+function rebalanceFee(coin, from, to, amount) {
+  if (FIAT_CODES.has(coin)) return amount * FIAT_BANK_FEE_PCT / 100;               // fiat volta por PIX/SEPA (FIAT_BANK_FEE_PCT)
+  const a = netCache[from]?.cur, b = netCache[to]?.cur;
+  const n = a && b ? commonNets(a, b, coin)[0] : null;
+  return n ? n.fee : SIM_REBAL_FEE;                                                   // rede mais barata em comum, senão estimativa
+}
+// fluxo LIVE completo com capital virtual (nenhuma ordem enviada). q traz buyLimit/sellLimit/fees e o lucro esperado.
+async function runLiveDemo({ symbol, buyExchange, sellExchange, qty, q, source, type, usdtPerQuote = 1, rec = record }) {
+  const [base, quoteCur] = symbol.split('/');
+  // semear capital das 2 corretoras (BRL e outras fiat pela cotação atual)
+  const mid = (q.buyPrice + q.sellPrice) / 2;
+  seedCapital(buyExchange, quoteCur, quoteCur === 'USDT' ? 1 : 1 / mid); seedCapital(sellExchange, quoteCur, quoteCur === 'USDT' ? 1 : 1 / mid);
+  seedCapital(buyExchange, base, base === 'USDT' ? 1 : mid); seedCapital(sellExchange, base, base === 'USDT' ? 1 : mid);
+  const bx = client(buyExchange), sx = client(sellExchange);
+  const prec = (ex, fn) => (e, v) => { try { return Number(ex[fn](symbol, v)); } catch (er) { return v; } };
+  const r = await risk.liveDemoExecute({ symbol, buyExchange, sellExchange, qty, buyLimit: q.buyLimit, sellLimit: q.sellLimit, feeBuy: q.fees.buy, feeSell: q.fees.sell, ledger,
+    amountPrec: (e, v) => Math.min(prec(bx, 'amountToPrecision')(e, v), prec(sx, 'amountToPrecision')(e, v)),
+    pricePrec: (e, v) => e === buyExchange ? prec(bx, 'priceToPrecision')(e, v) : prec(sx, 'priceToPrecision')(e, v),
+    rebalanceFee, fetchBooks: async () => { const [buyBook, sellBook] = await Promise.all([bookOf(buyExchange, symbol, true), bookOf(sellExchange, symbol, true)]); return { buyBook, sellBook }; } });
+  const toUsdt = v => v * usdtPerQuote;
+  const pnlU = toUsdt(r.netProfit), inv = r.filledBuy * (r.buyAvg || q.buyPrice) * usdtPerQuote;
+  demoStats.rebalances += r.rebalances.length; demoStats.rebalanceCost += toUsdt(r.rebalanceCost || 0);
+  if (r.status === 'executed') demoStats.trades++; else if (r.status === 'partial') demoStats.partial++; else if (r.status === 'not_filled') demoStats.notFilled++; else demoStats.aborted++;
+  demoStats.pnl += pnlU; saveLedger();
+  if (r.status === 'partial') alerts.raise('aviso', 'demo_partial', `LIVE-DEMO: execução parcial ${symbol} ${buyExchange}→${sellExchange} — desequilíbrio ${r.imbalance.toFixed(4)} ${base} (capital virtual)`);
+  for (const rb of r.rebalances) rec({ source, type: 'rebalance', mode: 'LIVE_DEMO', status: 'dry_run', symbol, buyExchange: rb.from, sellExchange: rb.to, amount: rb.moved, netProfit: 0, message: `Reequilíbrio simulado ${rb.moved.toFixed(4)} ${rb.coin} ${rb.from}→${rb.to} (custo ${rb.fee.toFixed(4)} ${rb.coin}, já descontado no lucro da operação)` });
+  const status = r.status === 'executed' || r.status === 'partial' ? 'dry_run' : r.status;
+  const t = { type, mode: 'LIVE_DEMO', status, simFill: r.status, symbol, buyExchange, sellExchange, amount: r.amount ?? qty, filledBuy: r.filledBuy, filledSell: r.filledSell,
+    netProfit: +pnlU.toFixed(6), netPct: inv > 0 ? +(pnlU / inv * 100).toFixed(4) : 0, expectedNetProfit: +(q.expectedUsdt != null ? q.expectedUsdt : toUsdt(q.netProfit || 0)).toFixed(6), grossPct: q.grossPct != null ? +Number(q.grossPct).toFixed(4) : null,
+    rebalanceCost: +toUsdt(r.rebalanceCost || 0).toFixed(6), steps: r.steps.map(x => x.step + (x.info ? ': ' + x.info : '')),
+    message: `LIVE-DEMO (capital virtual, nenhuma ordem real): ${r.status === 'executed' ? 'executada' : r.status === 'partial' ? 'execução parcial' : r.status === 'not_filled' ? 'não encheu' : 'cancelada — ' + (r.reason || '')} · P&L ${pnlU.toFixed(4)} USDT` };
+  if (r.status !== 'aborted' || r.rebalances.length) rec({ source, ...t });
+  return { ...t, raw: r };
+}
+
 // EXECUÇÃO DA ROTA COMPLETA (usada pelo clique manual e pelo Autobot)
+// 2.1.0: idempotência, limites de risco (perda diária, exposição por corretora, operações em simultâneo) e disjuntor por corretora
 async function executeRoute(input) {
+  const owner = !input.getEx;
+  const key = input.idempotencyKey || null;
+  const claim = idem.begin(key);
+  if (!claim.ok) return { code: 409, body: { ok: false, status: 'duplicate', message: 'Operação repetida (mesma chave de idempotência) — ignorada', previous: claim.result || null } };
+  const notional = Math.min(Number(input.amount) || 0, 1e7);
+  for (const ex of [input.buyExchange, input.sellExchange]) if (EX_OK(ex) && breaker.isOpen(ex)) { idem.release(key); return { code: 503, body: { ok: false, status: 'aborted', message: `Corretora ${ex} bloqueada pelo disjuntor (erros seguidos) — tenta de novo mais tarde` } }; }
+  const rk = owner ? riskMgr.canOpen({ buyExchange: input.buyExchange, sellExchange: input.sellExchange, notional }) : { ok: true };
+  if (!rk.ok) { idem.release(key); if (rk.code === 'daily_loss') onLossLimit(); return { code: 429, body: { ok: false, status: 'blocked', reason: rk.code, message: rk.reason } }; }
+  const rid = crypto.randomBytes(6).toString('hex');
+  if (owner) riskMgr.begin(rid, { buyExchange: input.buyExchange, sellExchange: input.sellExchange, notional });
+  let out, pnl = 0;
+  try { out = await _executeRoute(input); pnl = Number(out?.body?.netProfit) || 0; }
+  catch (e) { out = { code: 500, body: { ok: false, error: guard.redact(e.message) } }; }
+  finally { if (owner) riskMgr.end(rid, pnl); }
+  if (owner && riskMgr.lossLimitHit()) onLossLimit();
+  idem.finish(key, out.body);
+  return out;
+}
+function onLossLimit() {
+  alerts.raise('critico', 'daily_loss', `Limite de perda diária atingido (${riskMgr.state().pnlToday} USDT) — Autobot em pausa até amanhã (UTC)`);
+  if (!autobot.paused) { autobot.paused = true; autobot.pausedReason = 'limite de perda diária'; saveAutobot(); }
+}
+async function _executeRoute(input) {
   const send = (code, body) => ({ code, body });
   const source = input.source || 'manual';
   // 1.10.0: contexto por cliente (chaves, limites e histórico próprios); sem contexto = conta do dono
-  const gx = input.getEx || client, hk = input.hasKeys || hasKeys, rec = input.record || record, dry = DRY_RUN || !!input.forceDry;
-  const maxQ = input.maxOrder ?? MAX_ORDER_QUOTE;
+  const gx = input.getEx || client, hk = input.hasKeys || hasKeys, rec = input.record || record, dry = SIM() || !!input.forceDry;
+  const mode = input.getEx ? (dry ? 'PAPER' : 'LIVE') : modeInfo().mode;
+  const maxQ = Math.min(input.maxOrder ?? MAX_ORDER_QUOTE, input.getEx ? Infinity : filters().maxPerTrade);
   if (STOPPED || (input.isStopped && input.isStopped())) return send(423, { ok: false, status: 'aborted', message: 'Bot parado pelo botão de emergência' });
   const { buyExchange, sellExchange, symbol } = input;
   const amount = Number(input.amount);
-  if (!EXCHANGES.includes(buyExchange) || !EXCHANGES.includes(sellExchange) || buyExchange === sellExchange)
+  if (!EX_OK(buyExchange) || !EX_OK(sellExchange) || buyExchange === sellExchange)
     return send(400, { ok: false, error: 'Corretoras inválidas' });
   if (!SYMBOLS.includes(symbol)) return send(400, { ok: false, error: 'Par não permitido' });
-  if (!(amount > 0)) return send(400, { ok: false, error: 'Quantidade inválida' });
+  if (!(amount > 0) || amount > 1e7) return send(400, { ok: false, error: 'Quantidade inválida' });
   if (!dry && (!hk(buyExchange) || !hk(sellExchange)))
     return send(400, { ok: false, error: 'Faltam chaves API nas duas corretoras' });
 
@@ -681,21 +852,28 @@ async function executeRoute(input) {
   let last = null;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     if (STOPPED) break;
-    // RECALCULAR ROTA com livros de ofertas atuais
+    // RECALCULAR ROTA com livros de ofertas atuais (cotações antigas são descartadas em quote())
     let q = await quote(buyExchange, sellExchange, symbol, amount);
     last = q;
     if (!q) { await sleep(1500); continue; }
     if (q.amount * q.buyPrice > maxQ)
       return send(400, { ok: false, status: 'aborted', message: `Acima do limite por operação (${maxQ} ${quoteCur})` });
 
-    // PROTEÇÃO ANTI-PERDA: só avança com lucro líquido acima do mínimo
-    if (q.netPct < MIN_PROFIT_PCT) { await sleep(1500 * attempt); continue; }
+    // PROTEÇÃO ANTI-PERDA: só avança com lucro líquido (VWAP − taxas − slippage − reequilíbrio) acima do mínimo e dentro dos filtros
+    if (!q.preview.meetsMin) { await sleep(1500 * attempt); continue; }
 
-    if (dry) {
-      const t = { status: 'dry_run', symbol, buyExchange, sellExchange, amount, netProfit: q.netProfit, netPct: q.netPct, attempts: attempt, preview: q.preview };
-      rec({ source, ...t });
-      return send(200, { ok: true, ...t, message: `Simulação: lucro líquido ${q.netProfit.toFixed(4)} ${quoteCur} (${q.netPct.toFixed(3)}%) — nenhuma ordem enviada (DRY_RUN)`, orders: [] });
+    if (dry && mode === 'LIVE_DEMO') {
+      const t = await runLiveDemo({ symbol, buyExchange, sellExchange, qty: amount, q, source, type: 'taker', rec });
+      const { raw, ...body } = t;
+      return send(200, { ok: true, ...body, attempts: attempt, preview: q.preview, orders: [] });
     }
+    if (dry) {
+      const t = { status: 'dry_run', mode, symbol, buyExchange, sellExchange, amount, netProfit: q.netProfit, netPct: q.netPct, attempts: attempt, preview: q.preview };
+      if (mode === 'DEMO') { demoStats.pnl += q.netProfit; demoStats.trades++; saveLedger(); }
+      rec({ source, ...t });
+      return send(200, { ok: true, ...t, message: `Simulação (${mode}): lucro líquido ${q.netProfit.toFixed(4)} ${quoteCur} (${q.netPct.toFixed(3)}%) — nenhuma ordem enviada`, orders: [] });
+    }
+    if (!realOrdersAllowed() && !input.getEx) return send(423, { ok: false, status: 'blocked', message: 'LIVE bloqueado' });   // defesa extra
 
     // saldo suficiente nos dois lados (o dinheiro já está em cada corretora)
     const bx = gx(buyExchange), sx = gx(sellExchange);
@@ -704,10 +882,9 @@ async function executeRoute(input) {
       return send(200, { ok: true, status: 'aborted', attempts: attempt, netProfit: 0, message: `Saldo insuficiente: precisa de ${quoteCur} na ${buyExchange} e ${base} na ${sellExchange}`, orders: [] });
 
     // REVERIFICAÇÃO FINAL: livros lidos de novo imediatamente antes de enviar as ordens
-    const f = await quote(buyExchange, sellExchange, symbol, amount);
-    if (!f || f.netPct < MIN_PROFIT_PCT) { last = f || last; await sleep(1500 * attempt); continue; }
+    const f = await quote(buyExchange, sellExchange, symbol, amount, { fresh: true });
+    if (!f || !f.preview.meetsMin) { last = f || last; await sleep(1500 * attempt); continue; }
     Object.assign(q, f);
-
     // ordens LIMIT IOC no pior preço calculado: nunca executam a preço pior que o recalculado
     const amt = Number(bx.amountToPrecision(symbol, amount));
     const [o1, o2] = await Promise.allSettled([
@@ -757,7 +934,7 @@ async function completeLeg({ bx, sx, symbol, fb, fsl, q }) {
         const o = await bx.createOrder(symbol, 'limit', 'buy', Number(bx.amountToPrecision(symbol, diff)), Number(bx.priceToPrecision(symbol, w.worst)), { timeInForce: 'IOC' });
         fb += o.filled || 0; orders.push({ side: 'buy', fix: true, id: o.id, filled: o.filled, price: o.average ?? o.price });
       }
-    } catch (e) { orders.push({ fix: true, error: e.message }); await sleep(1500); }
+    } catch (e) { orders.push({ fix: true, error: guard.redact(e.message) }); await sleep(1500); }
   }
   return { orders, fb, fsl };
 }
@@ -768,7 +945,7 @@ app.get('/api/inventory', wrap(async (req, res) => {
   const amount = Number(req.query.amount) || DEFAULT_AMOUNT;
   const ids = EXCHANGES.filter(hasKeys);
   const bals = {};
-  await Promise.all(ids.map(async id => { try { bals[id] = (await client(id).fetchBalance()).free; } catch (e) { bals[id] = { error: e.message }; } }));
+  await Promise.all(ids.map(async id => { try { bals[id] = (await client(id).fetchBalance()).free; } catch (e) { bals[id] = { error: guard.redact(e.message) }; } }));
   const out = ids.map(id => {
     const b = bals[id] || {}; if (b.error) return { exchange: id, error: b.error };
     const coins = Object.fromEntries(COINS.map(c => [c, b[c] ?? 0]));
@@ -795,7 +972,7 @@ async function executeMaker(input) {
   if (!EXCHANGES.includes(buyExchange) || !EXCHANGES.includes(sellExchange) || buyExchange === sellExchange) return send(400, { ok: false, error: 'Corretoras inválidas' });
   if (!SYMBOLS.includes(symbol)) return send(400, { ok: false, error: 'Par não permitido' });
   if (!(amount > 0)) return send(400, { ok: false, error: 'Quantidade inválida' });
-  if (!DRY_RUN && (!hasKeys(buyExchange) || !hasKeys(sellExchange))) return send(400, { ok: false, error: 'Faltam chaves API nas duas corretoras' });
+  if (!SIM() && (!hasKeys(buyExchange) || !hasKeys(sellExchange))) return send(400, { ok: false, error: 'Faltam chaves API nas duas corretoras' });
   const q = await quote(buyExchange, sellExchange, symbol, amount);
   if (!q || !q.maker) return send(200, { ok: true, status: 'aborted', message: 'Livro sem profundidade suficiente' });
   if (amount * q.buyPrice > MAX_ORDER_QUOTE) return send(400, { ok: false, status: 'aborted', message: `Acima do limite por operação (${MAX_ORDER_QUOTE})` });
@@ -814,20 +991,20 @@ async function executeMaker(input) {
       const fM0 = m.side === 'compra' ? q.fees.buyMaker : q.fees.sellMaker;
       const inv = m.side === 'compra' ? amount * np * (1 + fM0) : m.invest, rev = m.side === 'compra' ? m.revenue : amount * np * (1 - fM0);
       // só salta se ainda ficar acima do lucro mínimo; senão mantém o preço original
-      if ((rev - inv) / inv * 100 >= MIN_PROFIT_PCT) { m.invest = inv; m.revenue = rev; m.limitPrice = np; m.netProfit = rev - inv; m.netPct = m.netProfit / inv * 100; jumped = true; }
+      if ((rev - inv) / inv * 100 >= minPct()) { m.invest = inv; m.revenue = rev; m.limitPrice = np; m.netProfit = rev - inv; m.netPct = m.netProfit / inv * 100; jumped = true; }
     }
   } catch (e) {}
-  if (!m.realistic || m.netPct < MIN_PROFIT_PCT) { const t = { type: 'maker', status: 'held', symbol, buyExchange, sellExchange, amount, netProfit: 0, lastNetPct: m.netPct }; record({ source, ...t }); return send(200, { ok: true, ...t, message: `Maker ${m.netPct.toFixed(3)}% abaixo do mínimo — nada enviado` }); }
+  if (!m.realistic || m.netPct < minPct()) { const t = { type: 'maker', status: 'held', symbol, buyExchange, sellExchange, amount, netProfit: 0, lastNetPct: m.netPct }; record({ source, ...t }); return send(200, { ok: true, ...t, message: `Maker ${m.netPct.toFixed(3)}% abaixo do mínimo — nada enviado` }); }
   const bx = client(buyExchange), sx = client(sellExchange);
   const mx = m.side === 'compra' ? bx : sx, tx = m.side === 'compra' ? sx : bx;   // corretora maker / corretora taker
   const makerSide = m.side === 'compra' ? 'buy' : 'sell';
   const fM = m.side === 'compra' ? q.fees.buyMaker : q.fees.sellMaker, fT = m.side === 'compra' ? q.fees.sell : q.fees.buy;
   // preço-limite da ponta taker que ainda dá lucro mínimo face ao nosso preço maker
-  const takerLimit = m.side === 'compra' ? m.limitPrice * (1 + fM) * (1 + MIN_PROFIT_PCT / 100) / (1 - fT) : m.limitPrice * (1 - fM) / ((1 + fT) * (1 + MIN_PROFIT_PCT / 100));
+  const takerLimit = m.side === 'compra' ? m.limitPrice * (1 + fM) * (1 + minPct() / 100) / (1 - fT) : m.limitPrice * (1 - fM) / ((1 + fT) * (1 + minPct() / 100));
   const stillOk = async () => { const ob = await tx.fetchOrderBook(symbol, 20); const w = walk(m.side === 'compra' ? ob.bids : ob.asks, amount); return w && (m.side === 'compra' ? w.worst >= takerLimit : w.worst <= takerLimit); };
   const t0 = Date.now(), deadline = t0 + MAKER_WAIT_SEC * 1000;
   let filled = 0, order = null, cancelled = null;
-  if (DRY_RUN) {
+  if (SIM()) {
     // simulação: conta como executada a quantidade negociada publicamente ao nosso preço (ou melhor para quem nos vende/compra)
     let since = t0;
     // fila à nossa frente: quantidade que já estava nesse preço (essa é executada antes da nossa)
@@ -864,21 +1041,21 @@ async function executeMaker(input) {
   if (filled > 0) {
     const ob = await tx.fetchOrderBook(symbol, 20), w = walk(m.side === 'compra' ? ob.bids : ob.asks, filled);
     const px = w ? w.avg : null;
-    if (DRY_RUN) { if (w) closed = filled; }
+    if (SIM()) { if (w) closed = filled; }
     else if (w) {
       const lim = m.side === 'compra' ? Math.max(w.worst, m.limitPrice * (1 + fM) / (1 - fT)) : Math.min(w.worst, m.limitPrice * (1 - fM) / (1 + fT));
       closeOrder = await tx.createOrder(symbol, 'limit', m.side === 'compra' ? 'sell' : 'buy', Number(tx.amountToPrecision(symbol, filled)), Number(tx.priceToPrecision(symbol, lim)), { timeInForce: 'IOC' });
       closed = closeOrder.filled || 0;
     }
     if (px && closed > 0) profit = m.side === 'compra' ? closed * (px * (1 - fT) - m.limitPrice * (1 + fM)) : closed * (m.limitPrice * (1 - fM) - px * (1 + fT));
-    if (!DRY_RUN && Math.abs(filled - closed) > filled * 0.01) setStopped(true);
+    if (!SIM() && Math.abs(filled - closed) > filled * 0.01) setStopped(true);
   }
-  const status = filled <= 0 ? 'not_filled' : Math.abs(filled - closed) > filled * 0.01 ? 'partial' : (DRY_RUN ? 'dry_run' : 'executed');
+  const status = filled <= 0 ? 'not_filled' : Math.abs(filled - closed) > filled * 0.01 ? 'partial' : (SIM() ? 'dry_run' : 'executed');
   const t = { type: 'maker', status, symbol, buyExchange, sellExchange, makerSide: m.side, limitPrice: m.limitPrice, frontOfQueue: jumped, amount, filled, closed, netProfit: profit, expectedNetProfit: m.netProfit, waitedSec: Math.round((Date.now() - t0) / 1000), cancelled };
   record({ source, ...t });
   const msg = status === 'not_filled' ? `Ordem maker não foi executada em ${t.waitedSec}s${cancelled ? ' (' + cancelled + ')' : ''} — sem perda` :
     status === 'partial' ? `Desequilíbrio: executou ${filled} e fechou ${closed} ${base}. Bot parado — verifique os saldos.` :
-    `${DRY_RUN ? 'Simulação' : 'Executado'}: ${filled.toFixed(4)} ${base} com ordem maker na ${m.side} → lucro ${profit.toFixed(4)} ${quoteCur}${filled < amount ? ' (execução parcial)' : ''}`;
+    `${SIM() ? 'Simulação' : 'Executado'}: ${filled.toFixed(4)} ${base} com ordem maker na ${m.side} → lucro ${profit.toFixed(4)} ${quoteCur}${filled < amount ? ' (execução parcial)' : ''}`;
   return send(200, { ok: true, ...t, message: msg });
 }
 app.post('/api/execute-maker', wrap(async (req, res) => { const r = await executeMaker({ ...(req.body || {}), source: 'manual' }); res.status(r.code).json(r.body); }));
@@ -926,7 +1103,7 @@ async function _networksOf(id) {
       } catch (e) {}
     }
     netCache[id] = { at: Date.now(), cur };
-  } catch (e) { netCache[id] = { at: Date.now(), cur: c?.cur || {}, error: e.message.slice(0, 160) }; }
+  } catch (e) { netCache[id] = { at: Date.now(), cur: c?.cur || {}, error: guard.redact(e.message).slice(0, 160) }; }
   return netCache[id].cur;
 }
 // 1.15.1: taxas reais de levantamento por moeda/rede/corretora (só leitura) — base para calcular o custo de reequilíbrio
@@ -934,7 +1111,7 @@ app.get('/api/withdraw-fees', wrap(async (req, res) => {
   const coins = String(req.query.coins || 'USDT,USDS').toUpperCase().split(',').map(x => x.trim()).filter(Boolean).slice(0, 6);
   const ids = EXCHANGES.filter(hasKeys), out = {};
   for (const id of ids) {
-    let cur = {}; try { cur = await _networksOf(id); } catch (e) { out[id] = { error: e.message.slice(0, 120) }; continue; }
+    let cur = {}; try { cur = await _networksOf(id); } catch (e) { out[id] = { error: guard.redact(e.message).slice(0, 120) }; continue; }
     out[id] = {};
     for (const c of coins) out[id][c] = Object.entries(cur[c]?.networks || {}).map(([k, v]) => ({ network: normNet(k), fee: typeof v.fee === 'number' ? v.fee : null, withdraw: v.withdraw !== false && v.active !== false, deposit: v.deposit !== false && v.active !== false, min: v.limits?.withdraw?.min ?? null }))
       .sort((a, b) => (a.fee ?? 1e9) - (b.fee ?? 1e9));
@@ -979,7 +1156,7 @@ async function quoteTransfer(buyId, sellId, symbol, amount) {
   for (let i = 1; i <= 40; i++) {
     const amt = hiAmt * i / 40; if (net.min && amt < net.min) continue;
     const m = calcTransfer(bb, sb, fb, fs_, amt, net.fee);
-    if (m && m.netPct >= MIN_PROFIT_PCT && (!best || m.net > best.net)) { best = m; bestAmt = amt; }
+    if (m && m.netPct >= minPct() && (!best || m.net > best.net)) { best = m; bestAmt = amt; }
   }
   return {
     type: 'transfer', symbol, buyExchange: buyId, sellExchange: sellId, amount, quote: q,
@@ -987,7 +1164,7 @@ async function quoteTransfer(buyId, sellId, symbol, amount) {
     buyPrice: r.buy.avg, sellPrice: r.sell.avg, buyLimit: r.buy.worst, sellLimit: r.sell.worst,
     grossPct: (r.sell.avg / r.buy.avg - 1) * 100, netPct: r.netPct, netProfit: r.net, fees: { buy: fb, sell: fs_ },
     steps: ['VERIFICAR PREÇOS', 'VERIFICAR SALDO', `COMPRAR ${base} na ${buyId}`, `ENDEREÇO DE DEPÓSITO na ${sellId} (${net.network}, taxa ${net.fee} ${base})`, 'SAQUE', 'AGUARDAR DEPÓSITO', 'RECALCULAR ROTA', `VENDER ${base} na ${sellId}`],
-    preview: { invest: r.cost, revenue: r.revenue, feesTotal: r.feesTotal, netProfit: r.net, netPct: r.netPct, meetsMin: r.netPct >= MIN_PROFIT_PCT, minProfitPct: MIN_PROFIT_PCT,
+    preview: { invest: r.cost, revenue: r.revenue, feesTotal: r.feesTotal, netProfit: r.net, netPct: r.netPct, meetsMin: r.netPct >= minPct(), minProfitPct: minPct(),
       maxAmount: best ? bestAmt : 0, maxInvest: best ? best.cost : 0, maxNetProfit: best ? best.net : 0 }
   };
 }
@@ -1001,7 +1178,7 @@ async function scanTransfers(amount, all) {
     for (const q of qs) if (q && (all || q.netPct > 0)) list.push({ id: `T:${symbol}:${q.buyExchange}>${q.sellExchange}`, ...q });
   }
   list.sort((x, y) => (y.preview.maxNetProfit - x.preview.maxNetProfit) || (y.netProfit - x.netProfit));
-  return { ok: true, type: 'transfer', minProfitPct: MIN_PROFIT_PCT, opportunities: list.slice(0, 20) };
+  return { ok: true, type: 'transfer', minProfitPct: minPct(), opportunities: list.slice(0, 20) };
 }
 app.get('/api/transfer-opportunities', wrap(async (req, res) => res.json(await scanTransfers(Number(req.query.amount) || DEFAULT_AMOUNT, req.query.all === '1'))));
 app.get('/api/networks', wrap(async (req, res) => {
@@ -1025,8 +1202,8 @@ async function executeTransfer(input) {
   if (!q) return { code: 200, body: { ok: true, status: 'aborted', message: 'Sem rede em comum ou livro sem profundidade' } };
   if (q.amount * q.buyPrice > MAX_ORDER_QUOTE) return { code: 400, body: { ok: false, status: 'aborted', message: `Acima do limite por operação (${MAX_ORDER_QUOTE} ${q.quote})` } };
   if (q.withdrawMin && amount * (1 - q.fees.buy) < q.withdrawMin) return { code: 200, body: { ok: true, status: 'aborted', message: `Abaixo do saque mínimo da rede ${q.network} (${q.withdrawMin})` } };
-  if (q.netPct < MIN_PROFIT_PCT) { const t = { type: 'transfer', status: 'held', symbol, buyExchange, sellExchange, amount, netProfit: 0, lastNetPct: q.netPct, network: q.network }; record({ source, ...t }); return { code: 200, body: { ok: true, ...t, message: `Lucro ${q.netPct.toFixed(3)}% abaixo do mínimo depois da taxa de saque — nada executado` } }; }
-  if (DRY_RUN) {
+  if (q.netPct < minPct()) { const t = { type: 'transfer', status: 'held', symbol, buyExchange, sellExchange, amount, netProfit: 0, lastNetPct: q.netPct, network: q.network }; record({ source, ...t }); return { code: 200, body: { ok: true, ...t, message: `Lucro ${q.netPct.toFixed(3)}% abaixo do mínimo depois da taxa de saque — nada executado` } }; }
+  if (SIM()) {
     const t = { type: 'transfer', status: 'dry_run', symbol, buyExchange, sellExchange, amount, network: q.network, withdrawFee: q.withdrawFee, netProfit: q.netProfit, netPct: q.netPct, steps: q.steps, preview: q.preview };
     record({ source, ...t });
     return { code: 200, body: { ok: true, ...t, message: `Simulação: ${q.steps.join(' → ')} · lucro líquido ${q.netProfit.toFixed(4)} ${q.quote} (${q.netPct.toFixed(3)}%) — nada enviado (DRY_RUN)` } };
@@ -1051,7 +1228,7 @@ async function runTransferJob(job, q) {
   if (!addr?.address) throw new Error('Sem endereço de depósito na ' + sellExchange);
   jobStep(job, 'COMPRAR CRIPTO');
   const f = await quoteTransfer(buyExchange, sellExchange, symbol, amount);
-  if (!f || f.netPct < MIN_PROFIT_PCT) { job.status = 'held'; jobStep(job, 'MANTIDO', 'Lucro desapareceu antes de comprar — nada executado'); record({ source: job.source, type: 'transfer', status: 'held', symbol, buyExchange, sellExchange, amount, netProfit: 0 }); return; }
+  if (!f || f.netPct < minPct()) { job.status = 'held'; jobStep(job, 'MANTIDO', 'Lucro desapareceu antes de comprar — nada executado'); record({ source: job.source, type: 'transfer', status: 'held', symbol, buyExchange, sellExchange, amount, netProfit: 0 }); return; }
   const amt = Number(bx.amountToPrecision(symbol, amount));
   const o = await bx.createOrder(symbol, 'limit', 'buy', amt, Number(bx.priceToPrecision(symbol, f.buyLimit)), { timeInForce: 'IOC' });
   const bought = o.filled || 0;
@@ -1096,7 +1273,8 @@ app.get('/api/transfer-jobs', wrap(async (req, res) => res.json({ ok: true, jobs
 // pela mesma função do clique manual (recálculo, reverificação, anti-perda). Em DRY_RUN só simula.
 const AUTOBOT_FILE = path.join(DATA_DIR, 'autobot.json');
 const GIST_AUTOBOT = 'jet7-autobot.json';
-const AUTOBOT_DEFAULT = { enabled: false, useMaker: false, routeTypes: ['simultanea', 'transferencia'], amount: DEFAULT_AMOUNT, minProfitUsdt: 0, intervalSec: 45, cooldownSec: 120, symbols: [], exchanges: [] };
+// 2.1.0: o Autobot arranca LIGADO por omissão (em LIVE-DEMO não envia ordens reais); paused = em pausa sem desligar
+const AUTOBOT_DEFAULT = { enabled: String(ENV.AUTOBOT_DEFAULT_ENABLED ?? 'true').toLowerCase() !== 'false', paused: false, useMaker: false, routeTypes: ['simultanea', 'transferencia'], amount: DEFAULT_AMOUNT, minProfitUsdt: 0, intervalSec: 45, cooldownSec: 120, symbols: [], exchanges: [] };
 let autobot = { ...AUTOBOT_DEFAULT, ...readJSON(AUTOBOT_FILE, {}) };
 const autoState = { running: false, lastScanAt: null, lastScanMs: null, lastBest: null, lastAction: null, lastError: null, trades: 0, simulated: 0, profitUsdt: 0, startedAt: null };
 const routeCooldown = new Map();
@@ -1107,6 +1285,7 @@ function sanitizeAutobot(c) {
   const o = { ...autobot };
   if (typeof c.enabled === 'boolean') o.enabled = c.enabled;
   if (typeof c.useMaker === 'boolean') o.useMaker = c.useMaker;
+  if (typeof c.paused === 'boolean') { o.paused = c.paused; if (!c.paused) o.pausedReason = null; }
   if (c.amount != null) o.amount = Math.min(Math.max(Number(c.amount) || DEFAULT_AMOUNT, 1), MAX_ORDER_QUOTE);
   if (c.minProfitUsdt != null) o.minProfitUsdt = Math.max(Number(c.minProfitUsdt) || 0, 0);
   if (c.intervalSec != null) o.intervalSec = Math.min(Math.max(Number(c.intervalSec) || 45, 20), 3600);
@@ -1189,7 +1368,9 @@ const simRepeat = new Map(); // id -> { sig, at }: assinatura do livro na últim
 // 1.15.0: sem pausa fixa — repete a rota logo que o livro mostrar liquidez nova (preço/quantidade mudou)
 // ou, com o mesmo livro, depois de SIM_REFILL_SEC (tempo típico de reposição pelos market makers)
 const bookSig = o => [o.buyPrice, o.sellPrice, o.buyLimit, o.sellLimit, o.preview?.maxAmount].map(x => Number(x || 0).toFixed(6)).join('|');
-const simBlocked = (o, now) => { const r = simRepeat.get(o.id); return !!r && r.sig === bookSig(o) && now - r.at < SIM_REFILL_SEC * 1000; };
+// 2.1.0: deduplicação real (jet7-core.SimDedupe): a mesma oportunidade só volta a contar quando o preço efetivo muda ou após SIM_DEDUPE_COOLDOWN_SEC
+const simBlocked = (o, now) => SIM() && simDedupe.blocked(o.id, { buy: o.buyPrice, sell: o.sellPrice }, now);
+const simMark = o => { if (SIM()) simDedupe.check(o.id, { buy: o.buyPrice, sell: o.sellPrice }); };
 function simBal(ex, coin) { simInv[ex] = simInv[ex] || {}; if (simInv[ex][coin] == null) simInv[ex][coin] = SIM_INV_OPS * (autobot.amount || DEFAULT_AMOUNT); return simInv[ex][coin]; }
 // devolve null se cabe; se não cabe, simula o reequilíbrio (custo) e devolve o registo
 function simReserve(o, amt) {
@@ -1212,6 +1393,8 @@ const TRANSFER_SCAN_MIN = Number(process.env.TRANSFER_SCAN_MIN ?? 15); let lastT
 async function autobotTick() {
   if (!autobot.enabled || autoState.running) return;
   if (STOPPED) { autoState.lastAction = { at: new Date().toISOString(), status: 'paused', message: 'Botão de emergência ativo' }; return; }
+  if (autobot.paused) { autoState.lastAction = { at: new Date().toISOString(), status: 'paused', message: 'Autobot em pausa' + (autobot.pausedReason ? ' (' + autobot.pausedReason + ')' : '') }; return; }
+  if (riskMgr.lossLimitHit()) { onLossLimit(); return; }
   autoState.running = true; const t0 = Date.now();
   try {
     const types = autobot.routeTypes && autobot.routeTypes.length ? autobot.routeTypes : ['simultanea'];
@@ -1229,7 +1412,7 @@ async function autobotTick() {
     if (types.includes('simultanea')) lastSharedScan = { at: Date.now(), amount: autobot.amount, list: p0.opportunities };
     const now = Date.now();
     const cands = data.opportunities.filter(o =>
-      (o.preview.meetsMin || (autobot.useMaker && o.type !== 'transfer' && o.maker?.realistic && o.maker.netPct >= MIN_PROFIT_PCT) || (o.preview.maxNetProfit > 0 && o.preview.maxAmount <= autobot.amount)) && Math.max(o.netProfit, o.preview.maxNetProfit) >= autobot.minProfitUsdt &&
+      (o.preview.meetsMin || (autobot.useMaker && o.type !== 'transfer' && o.maker?.realistic && o.maker.netPct >= minPct()) || (o.preview.maxNetProfit > 0 && o.preview.maxAmount <= autobot.amount)) && Math.max(o.netProfit, o.preview.maxNetProfit) >= autobot.minProfitUsdt &&
       (!autobot.symbols.length || autobot.symbols.includes(o.symbol)) &&
       (!autobot.exchanges.length || (autobot.exchanges.includes(o.buyExchange) && autobot.exchanges.includes(o.sellExchange))) &&
       hasKeys(o.buyExchange) && hasKeys(o.sellExchange) &&
@@ -1241,7 +1424,7 @@ async function autobotTick() {
     if (tri && (!cands.length || tri.netProfit >= Math.max(cands[0].netProfit, cands[0].preview.maxNetProfit))) {
       const r = await executeTriangle({ exchange: tri.exchange, path: tri.path, amount: autobot.amount, source: 'autobot' }); const b = r.body || {};
       routeCooldown.set(tri.id, Date.now() + autobot.cooldownSec * 1000);
-      if (DRY_RUN) simRepeat.set(tri.id, { sig: bookSig(tri), at: Date.now() });
+      if (SIM()) simMark(tri);
       autoState.lastAction = { at: new Date().toISOString(), route: tri.id, status: b.status, netProfit: b.netProfit ?? 0, message: b.message || b.error };
       if (b.status === 'dry_run') { autoState.simulated++; autoState.profitUsdt += b.netProfit || 0; }
       if (b.status === 'executed') { autoState.trades++; autoState.profitUsdt += b.netProfit || 0; }
@@ -1250,7 +1433,7 @@ async function autobotTick() {
     if (!cands.length) { autoState.lastAction = { at: autoState.lastScanAt, status: 'waiting', message: 'Nenhuma rota acima do mínimo' }; return; }
     // 1.12.0: ordenar por lucro esperado real (maker × taxa de preenchimento aprendida) e saltar rotas maker mortas
     const learn = routeLearning();
-    const isMk = o => autobot.useMaker && o.type !== 'transfer' && o.maker?.realistic && o.maker.netProfit > o.netProfit && o.maker.netPct >= MIN_PROFIT_PCT;
+    const isMk = o => autobot.useMaker && o.type !== 'transfer' && o.maker?.realistic && o.maker.netProfit > o.netProfit && o.maker.netPct >= minPct();
     const ev = o => { if (!isMk(o) || learn.get(routeKey(o.symbol, o.buyExchange, o.sellExchange))?.dead) return Math.max(o.netProfit, o.preview.maxNetProfit); const r = learn.get(routeKey(o.symbol, o.buyExchange, o.sellExchange)); return o.maker.netProfit * (r ? r.fillRate : 0.5); };
     const live = cands.filter(o => !(isMk(o) && !o.preview.meetsMin && learn.get(routeKey(o.symbol, o.buyExchange, o.sellExchange))?.dead)).sort((a, b) => ev(b) - ev(a));
     autoState.skippedDead = cands.length - live.length;
@@ -1264,11 +1447,14 @@ async function autobotTick() {
       if (!useMk && !takerOk) continue;   // nem maker viável nem taker com lucro: não gasta tentativa
       if (useMk) args.amount = autobot.amount;
       let rebal = null;
-      if (DRY_RUN && !useMk && o.type !== 'transfer') { rebal = simReserve({ ...o, amount: o.amount || args.amount }, args.amount); }
+      if (SIM() && modeInfo().mode === 'PAPER' && !useMk && o.type !== 'transfer') { rebal = simReserve({ ...o, amount: o.amount || args.amount }, args.amount); }
+      // chave de idempotência: rota + preços do livro + minuto — o mesmo livro nunca gera duas operações
+      args.idempotencyKey = 'auto:' + o.id + ':' + Number(o.buyPrice).toPrecision(8) + ':' + Number(o.sellPrice).toPrecision(8) + ':' + Math.floor(Date.now() / 60000);
       const r = o.type === 'transfer' ? await executeTransfer(args) : useMk ? await executeMaker(args) : await executeRoute(args);
       const b = r.body || {};
       autoState.lastAction = { at: new Date().toISOString(), route: o.id, status: b.status || (b.ok ? 'ok' : 'error'), netProfit: b.netProfit ?? 0, message: b.message || b.error };
-      if (b.status === 'aborted' && /Saldo insuficiente/.test(b.message || '')) { routeCooldown.set(o.id, Date.now() + 10 * 60000); continue; }
+      if (b.status === 'duplicate' || b.status === 'blocked') { autoState.lastAction.message = b.message; break; }
+      if (b.status === 'aborted' && /Saldo (virtual )?insuficiente|saldo virtual/i.test(b.message || '')) { routeCooldown.set(o.id, Date.now() + 10 * 60000); continue; }
       routeCooldown.set(o.id, Date.now() + autobot.cooldownSec * 1000);
       if (b.status === 'running') { autoState.trades++; break; }
       if (b.status === 'executed') { autoState.trades++; autoState.profitUsdt += b.netProfit || 0; }
@@ -1276,9 +1462,10 @@ async function autobotTick() {
       if (b.status === 'dry_run') {
         autoState.simulated++; autoState.profitUsdt += b.netProfit || 0;
         if (!useMk && o.type !== 'transfer') {
-          simRepeat.set(o.id, { sig: bookSig(o), at: Date.now() });
-          if (rebal && rebal.fee > 0) { record({ source: 'autobot', type: 'rebalance', status: 'dry_run', symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, netProfit: -rebal.fee, moves: rebal.need, message: `Reequilíbrio simulado (${rebal.need.map(n => n.coin + '→' + n.to).join(', ')}) — custo ${rebal.fee} USDT` }); autoState.profitUsdt -= rebal.fee; }
-          simApply({ ...o, amount: o.amount || args.amount }, b.amount || args.amount, b.netProfit);
+          simMark(o);
+          // 2.1.0: o custo de reequilíbrio já vem amortizado no lucro líquido (REBALANCE_COST_PER_OP) — aqui só se regista o movimento
+          if (rebal && rebal.fee > 0) record({ source: 'autobot', type: 'rebalance', status: 'dry_run', symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, netProfit: 0, moves: rebal.need, message: `Reequilíbrio simulado (${rebal.need.map(n => n.coin + '→' + n.to).join(', ')}) — custo já amortizado no lucro de cada operação` });
+          if (modeInfo().mode === 'PAPER') simApply({ ...o, amount: o.amount || args.amount }, b.amount || args.amount, b.netProfit);
         }
       }
       break;
@@ -1292,11 +1479,56 @@ function scheduleAutobot() {
   autoTimer = setTimeout(async () => { await autobotTick(); scheduleAutobot(); }, autobot.intervalSec * 1000);
 }
 function autobotStatus() {
-  return { ok: true, dryRun: DRY_RUN, stopped: STOPPED, config: autobot, state: autoState, last24h: stats24h(), learning: learningSummary(),
+  const mi = modeInfo();
+  return { ok: true, dryRun: SIM(), mode: mi.mode, modeLabel: risk.MODE_LABEL[mi.mode], realOrders: mi.realOrders, paused: !!autobot.paused, risk: riskMgr.state(), liveDemo: { stats: demoStats, capitalPerExchangeUsdt: DEMO_CAPITAL_USDT, balances: ledger.snapshot().bal, totals: ledger.totals() }, dedupe: simDedupe.stats(), stopped: STOPPED, config: autobot, state: autoState, last24h: stats24h(), learning: learningSummary(),
     simulation: { repeatRule: 'repete quando o livro tem liquidez nova', refillSec: SIM_REFILL_SEC, inventoryOps: SIM_INV_OPS, rebalanceFeeUsdt: SIM_REBAL_FEE, inventory: simInv },
-    message: autobot.enabled ? (DRY_RUN ? 'Autobot ligado em SIMULAÇÃO (DRY_RUN): nenhuma ordem real é enviada' : 'Autobot ligado em MODO REAL') : 'Autobot desligado' };
+    message: autobot.enabled ? (SIM() ? `Autobot ligado em ${risk.MODE_LABEL[modeInfo().mode]}: nenhuma ordem real é enviada` : 'Autobot ligado em MODO REAL') : 'Autobot desligado' };
 }
 app.get('/api/autobot', wrap(async (req, res) => res.json(autobotStatus())));
+// 2.1.0: controlos do Autobot — start | pause | stop | emergency | resume
+app.post('/api/autobot/control', wrap(async (req, res) => {
+  const a = String(req.body?.action || '').toLowerCase();
+  if (!['start', 'pause', 'stop', 'emergency', 'resume'].includes(a)) return res.status(400).json({ ok: false, error: 'Ação inválida (start, pause, stop, emergency, resume)' });
+  if (a === 'start') { if (!autobot.enabled) { autoState.startedAt = nowIso(); autoState.trades = 0; autoState.simulated = 0; autoState.profitUsdt = 0; } autobot.enabled = true; autobot.paused = false; autobot.pausedReason = null; }
+  if (a === 'pause') { autobot.paused = true; autobot.pausedReason = 'pausa manual'; }
+  if (a === 'resume') { autobot.paused = false; autobot.pausedReason = null; if (STOPPED) setStopped(false); alerts.resolve('emergency'); }
+  if (a === 'stop') { autobot.enabled = false; autobot.paused = false; }
+  if (a === 'emergency') { autobot.enabled = false; setStopped(true); alerts.raise('critico', 'emergency', 'Paragem de emergência ativada — nenhuma operação até retomar'); }
+  await saveAutobot(); scheduleAutobot();
+  res.json(autobotStatus());
+}));
+// 2.1.0: modo de execução — DEMO | PAPER | LIVE_DEMO | LIVE (LIVE recusado sem DRY_RUN=false e LIVE_ARMED=true)
+app.get('/api/mode', wrap(async (req, res) => res.json({ ok: true, ...modeInfo(), modes: risk.MODES.map(m => ({ id: m, label: risk.MODE_LABEL[m], available: m !== 'LIVE' || risk.liveAllowed({ dryRun: DRY_RUN, liveArmed: LIVE_ARMED }) })), dryRun: DRY_RUN, liveArmed: LIVE_ARMED })));
+app.post('/api/mode', wrap(async (req, res) => {
+  const m = risk.normMode(req.body?.mode);
+  if (!m) return res.status(400).json({ ok: false, error: 'Modo inválido (DEMO, PAPER, LIVE_DEMO, LIVE)' });
+  if (m === 'LIVE' && !risk.liveAllowed({ dryRun: DRY_RUN, liveArmed: LIVE_ARMED }))
+    return res.status(423).json({ ok: false, error: 'LIVE bloqueado: exige DRY_RUN=false e LIVE_ARMED=true no servidor (autorização explícita do dono)', ...modeInfo() });
+  RT.mode = m; saveRuntime(); res.json({ ok: true, ...modeInfo() });
+}));
+// 2.1.0: filtros e limites de risco ajustáveis (validados e com limites); vazio = valores das variáveis de ambiente
+app.get('/api/settings', wrap(async (req, res) => res.json({ ok: true, filters: filters(), envFilters: ENV_FILTERS, risk: riskMgr.state(), riskDefaults: RISK_DEFAULTS, mode: modeInfo(), stablecoins: STABLECOINS, demoCapitalUsdt: DEMO_CAPITAL_USDT, bounds: core.FILTER_BOUNDS })));
+app.post('/api/settings', wrap(async (req, res) => {
+  const b = req.body || {};
+  if (b.filters && typeof b.filters === 'object') RT.filters = { ...RT.filters, ...core.sanitizeFilters(b.filters) };
+  if (b.reset === true) { RT.filters = {}; RT.risk = {}; riskMgr.setConfig(RISK_DEFAULTS); }
+  if (b.risk && typeof b.risk === 'object') {
+    const r = {}, clamp = (v, lo, hi) => Math.min(Math.max(Number(v), lo), hi);
+    if (Number.isFinite(Number(b.risk.dailyLossLimit))) r.dailyLossLimit = clamp(b.risk.dailyLossLimit, 0, 1e6);
+    if (Number.isFinite(Number(b.risk.maxExposurePerExchange))) r.maxExposurePerExchange = clamp(b.risk.maxExposurePerExchange, 0, 1e7);
+    if (Number.isFinite(Number(b.risk.maxConcurrent))) r.maxConcurrent = Math.round(clamp(b.risk.maxConcurrent, 1, 10));
+    RT.risk = { ...RT.risk, ...r }; riskMgr.setConfig(r);
+  }
+  saveRuntime(); res.json({ ok: true, filters: filters(), risk: riskMgr.state() });
+}));
+// 2.1.0: capital virtual LIVE-DEMO
+app.get('/api/demo', wrap(async (req, res) => res.json({ ok: true, mode: modeInfo().mode, capitalPerExchangeUsdt: DEMO_CAPITAL_USDT, overrides: DEMO_CAPITAL, ledger: ledger.snapshot(), totals: ledger.totals(), stats: demoStats, simulated: true })));
+app.post('/api/demo/reset', wrap(async (req, res) => { ledger = new risk.VirtualLedger(); demoStats = { trades: 0, partial: 0, notFilled: 0, aborted: 0, pnl: 0, rebalances: 0, rebalanceCost: 0, since: nowIso() }; seedAll(); saveLedger(); res.json({ ok: true, ledger: ledger.snapshot() }); }));
+const RUNTIME_FILE = path.join(DATA_DIR, 'runtime.json');
+(() => { const d = readJSON(RUNTIME_FILE, null); if (d) applyRuntime(d); })();
+function applyRuntime(d) { RT = { ...RT_DEFAULT, ...(d || {}) }; if (!risk.normMode(RT.mode)) RT.mode = DEFAULT_MODE; riskMgr.setConfig({ ...RISK_DEFAULTS, ...(RT.risk || {}) }); }
+function saveRuntime() { try { writeJSON(RUNTIME_FILE, RT); } catch (e) {} if (PG) db.setSetting('runtime', RT); }
+
 app.post('/api/autobot', wrap(async (req, res) => {
   const was = autobot.enabled;
   autobot = sanitizeAutobot(req.body || {});
@@ -1308,8 +1540,8 @@ function startAutobotLoop() { if (autobot.enabled) { autoState.startedAt = new D
 // modo postgres: o Autobot só arranca depois de a BD ser lida (storageInit, no fim do ficheiro)
 if (!PG) (async () => { await loadAutobotFromGist(); startAutobotLoop(); })();
 
-app.post('/api/stop', wrap(async (req, res) => { setStopped(true); res.json({ ok: true, stopped: true }); }));
-app.post('/api/resume', wrap(async (req, res) => { setStopped(false); res.json({ ok: true, stopped: false }); }));
+app.post('/api/stop', wrap(async (req, res) => { setStopped(true); alerts.raise('critico', 'emergency', 'Paragem de emergência ativada — nenhuma operação até retomar'); res.json({ ok: true, stopped: true }); }));
+app.post('/api/resume', wrap(async (req, res) => { setStopped(false); alerts.resolve('emergency'); res.json({ ok: true, stopped: false }); }));
 app.get('/api/history', wrap(async (req, res) => res.json({ ok: true, trades: histAll().slice(0, 200) })));
 
 
@@ -1444,7 +1676,7 @@ setInterval(checkPayments, 45000);
 
 const okEmail = e => /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,}$/.test(e);
 app.get('/public/plans', (req, res) => res.json({ ok: true, coin: PAY_COIN, network: PAY_NETWORK, networkLabel: PAY_NET_LABEL, plans: Object.entries(PLANS).map(([id, p]) => ({ id, ...p })) }));
-app.post('/public/pay/create', async (req, res) => {
+app.post('/public/pay/create', guard.limitMw(publicLimiter, null, 'Demasiados pedidos de pagamento. Espere 10 minutos.'), async (req, res) => {
   try {
     const plan = String(req.body?.plan || '').toLowerCase(), email = String(req.body?.email || '').trim().toLowerCase();
     if (!PLANS[plan]) return res.status(400).json({ ok: false, error: 'Plano inválido' });
@@ -1561,7 +1793,7 @@ function bestLicense(email) {
 }
 const featuresOf = u => { const l = bestLicense(u.email); return l ? { plan: l.plan, planName: l.planName, expiresAt: l.expiresAt, licenseKey: l.key, ...FEATURES[l.plan] } : null; };
 const userKeys = u => Object.keys(u.keys || {});
-const pubUser = u => { const f = featuresOf(u); return { id: u.id, email: u.email, createdAt: u.createdAt, exchanges: userKeys(u), license: f ? { plan: f.plan, planName: f.planName, expiresAt: f.expiresAt, key: f.licenseKey } : null, features: f ? { manual: f.manual, autobot: f.autobot, simulationOnly: f.forceDry || DRY_RUN, opsPerDay: f.opsPerDay >= 1e9 ? null : f.opsPerDay, maxOrder: f.maxOrder } : null, autobot: { enabled: !!u.autobot?.enabled } }; };
+const pubUser = u => { const f = featuresOf(u); return { id: u.id, email: u.email, createdAt: u.createdAt, exchanges: userKeys(u), license: f ? { plan: f.plan, planName: f.planName, expiresAt: f.expiresAt, key: f.licenseKey } : null, features: f ? { manual: f.manual, autobot: f.autobot, simulationOnly: f.forceDry || SIM(), opsPerDay: f.opsPerDay >= 1e9 ? null : f.opsPerDay, maxOrder: f.maxOrder } : null, autobot: { enabled: !!u.autobot?.enabled } }; };
 
 // limite de tentativas de login/registo por IP (10 em 10 min)
 const loginHits = new Map();
@@ -1643,7 +1875,7 @@ function userCtx(u, f) {
 
 app.get('/client/health', (req, res) => {
   const u = req.user, f = req.feat;
-  res.json({ ok: true, client: true, version: VERSION, dryRun: DRY_RUN || !!f?.forceDry, stopped: !!u.stopped, symbols: SYMBOLS, minProfitPct: MIN_PROFIT_PCT,
+  res.json({ ok: true, client: true, version: VERSION, dryRun: SIM() || !!f?.forceDry, stopped: !!u.stopped, symbols: SYMBOLS, minProfitPct: minPct(),
     maxOrderQuote: f ? f.maxOrder : 0, account: pubUser(u), autobot: { enabled: !!u.autobot?.enabled }, exchanges: EXCHANGES.map(id => ({ id, keys: !!u.keys?.[id] })) });
 });
 app.post('/client/keys', wrap(async (req, res) => {
@@ -1664,7 +1896,7 @@ app.get('/client/balances', wrap(async (req, res) => {
   const out = [];
   for (const id of userKeys(req.user)) {   // uma de cada vez: poupa memória
     try { const b = await userClient(req.user, id).fetchBalance(); const o = { exchange: id }; for (const c of COINS) o[c] = b.total[c] ?? 0; out.push(o); }
-    catch (e) { out.push({ exchange: id, error: e.message }); }
+    catch (e) { out.push({ exchange: id, error: guard.redact(e.message) }); }
   }
   res.json({ ok: true, balances: out });
 }));
@@ -1687,8 +1919,8 @@ app.get('/client/preview', wrap(async (req, res) => {
   const q = await quote(buy, sell, symbol, amount);
   if (!q) return res.json({ ok: true, available: false, message: 'Livro sem profundidade suficiente para esta quantidade' });
   const p = q.preview, c = q.quote;
-  res.json({ ok: true, available: true, ...q, dryRun: DRY_RUN || req.feat.forceDry,
-    message: `Previsão: investe ${p.invest.toFixed(4)} ${c}, recebe ${p.revenue.toFixed(4)} ${c}, taxas ${p.feesTotal.toFixed(4)} ${c} → lucro líquido ${p.netProfit.toFixed(4)} ${c} (${p.netPct.toFixed(3)}%). ` + (p.meetsMin ? 'Passa o mínimo.' : `Abaixo do mínimo de ${MIN_PROFIT_PCT}% — não executaria.`) });
+  res.json({ ok: true, available: true, ...q, dryRun: SIM() || req.feat.forceDry,
+    message: `Previsão: investe ${p.invest.toFixed(4)} ${c}, recebe ${p.revenue.toFixed(4)} ${c}, taxas ${p.feesTotal.toFixed(4)} ${c} → lucro líquido ${p.netProfit.toFixed(4)} ${c} (${p.netPct.toFixed(3)}%). ` + (p.meetsMin ? 'Passa o mínimo.' : `Abaixo do mínimo de ${minPct()}% — não executaria.`) });
 }));
 app.post('/client/execute', wrap(async (req, res) => {
   if (!needPlan(req, res, 'manual')) return;
@@ -1705,9 +1937,9 @@ const cliState = new Map(); // id -> { lastAction, simulated, trades, profitUsdt
 const stOf = u => { let s = cliState.get(u.id); if (!s) { s = { lastAction: null, lastScanAt: null, simulated: 0, trades: 0, profitUsdt: 0, startedAt: null, cooldown: new Map() }; cliState.set(u.id, s); } return s; };
 function cliAutobotStatus(u) {
   const s = stOf(u), f = featuresOf(u);
-  return { ok: true, dryRun: DRY_RUN || !!f?.forceDry, stopped: !!u.stopped, config: { ...CLI_AUTOBOT_DEFAULT, ...u.autobot, useMaker: false, routeTypes: ['simultanea'], intervalSec: 60 },
+  return { ok: true, dryRun: SIM() || !!f?.forceDry, stopped: !!u.stopped, config: { ...CLI_AUTOBOT_DEFAULT, ...u.autobot, useMaker: false, routeTypes: ['simultanea'], intervalSec: 60 },
     state: { running: false, lastScanAt: s.lastScanAt, lastAction: s.lastAction, simulated: s.simulated, trades: s.trades, profitUsdt: s.profitUsdt, startedAt: s.startedAt },
-    message: u.autobot?.enabled ? ((DRY_RUN || f?.forceDry) ? 'Autobot ligado em SIMULAÇÃO: nenhuma ordem real é enviada' : 'Autobot ligado em MODO REAL') : 'Autobot desligado' };
+    message: u.autobot?.enabled ? ((SIM() || f?.forceDry) ? 'Autobot ligado em SIMULAÇÃO: nenhuma ordem real é enviada' : 'Autobot ligado em MODO REAL') : 'Autobot desligado' };
 }
 app.get('/client/autobot', (req, res) => res.json(cliAutobotStatus(req.user)));
 app.post('/client/autobot', (req, res) => {
@@ -1735,7 +1967,7 @@ async function clientAutobotTick() {
       const f = featuresOf(u), s = stOf(u), a = u.autobot;
       s.lastScanAt = new Date(lastSharedScan.at).toISOString();
       if (!f || !f.autobot) { a.enabled = false; s.lastAction = { at: nowIso(), status: 'paused', message: 'Plano sem Autobot ou expirado' }; saveUsers(); continue; }
-      const dry = DRY_RUN || f.forceDry;
+      const dry = SIM() || f.forceDry;
       const cands = lastSharedScan.list.filter(o => o.type !== 'transfer' && o.preview?.meetsMin && Math.max(o.netProfit, o.preview.maxNetProfit) >= a.minProfitUsdt &&
         (!a.symbols.length || a.symbols.includes(o.symbol)) && (!a.exchanges.length || (a.exchanges.includes(o.buyExchange) && a.exchanges.includes(o.sellExchange))) &&
         (dry || (u.keys?.[o.buyExchange] && u.keys?.[o.sellExchange])) && !((s.cooldown.get(o.id) || 0) > now));
@@ -1766,6 +1998,7 @@ app.get('/ping', (req, res) => res.type('text').send('JET7 server ' + VERSION));
 const FIAT_ENABLED = String(process.env.FIAT_ENABLED ?? 'true').toLowerCase() !== 'false';
 const FIAT_BANK_FEE_PCT = Number(process.env.FIAT_BANK_FEE_PCT ?? 0);
 const FIAT_SCAN_SEC = Number(process.env.FIAT_SCAN_SEC ?? 60);
+const FIAT_MIN_PROFIT_USDT = core.num(ENV.FIAT_MIN_PROFIT_USDT, 0);   // 2.1.0: lucro mínimo em USDT por operação fiat (além da %)
 // 2.0.2: corretoras excluídas por par fiat (livro fino / fiat sem levantamento). Formato: 'USDT/BRL:mexc,USDT/EUR:x'
 const FIAT_EXCLUDE = new Set((process.env.FIAT_EXCLUDE ?? 'USDT/BRL:mexc').split(',').map(s => s.trim().toLowerCase()).filter(Boolean));
 let fiatCache = { at: 0, list: [], support: {} };
@@ -1773,56 +2006,84 @@ const fiatRepeat = new Map();
 async function quoteFiat(a, b, symbol, usdt) {
   const xa = client(a), xb = client(b);
   const [ba, bb] = await Promise.all([bookOf(a, symbol), bookOf(b, symbol)]);
-  const buy = walk(ba.asks, usdt), sell = walk(bb.bids, usdt);
-  if (!buy || !sell) return null;
+  const F = filters(), ageMs = bookAgeMs(ba, bb);
+  if (ageMs > F.maxQuoteAgeMs) { qstats.staleDiscards++; return null; }        // 2.1.0: cotação antiga descartada
   const fa = takerFee(xa, symbol), fb = takerFee(xb, symbol);
-  const cost = usdt * buy.avg * (1 + fa), revenue = usdt * sell.avg * (1 - fb);
-  const mid = (buy.avg + sell.avg) / 2;
   let wfee = 1, net = null;
   try { const [ca, cb] = await Promise.all([networksOf(a), networksOf(b)]); const n = commonNets(ca, cb, 'USDT')[0]; if (n) { wfee = n.fee; net = n.network; } } catch (e) {}
   const rebalUsdt = wfee / Math.max(SIM_INV_OPS, 1) + usdt * FIAT_BANK_FEE_PCT / 100;
-  const netFiat = revenue - cost, netUsdt = netFiat / mid - rebalUsdt;
-  const grossPct = (sell.avg / buy.avg - 1) * 100, netPct = netUsdt / usdt * 100;
+  // 2.1.0: mesma matemática das outras rotas (VWAP, taxas, slippage estimado); reequilíbrio convertido para fiat
+  const r0 = core.computeRoute(ba, bb, usdt, { feeBuy: fa, feeSell: fb, slippageBufferPct: F.slippageBufferPct, rebalanceCost: 0 });
+  if (!r0) return null;
+  const mid = (r0.buy.avg + r0.sell.avg) / 2;
+  const netFiat = r0.net - rebalUsdt * mid, netUsdt = netFiat / mid;
+  const netPct = netUsdt / usdt * 100;
+  const chk = core.checkFilters({ ...r0, netPct }, F, { quoteAgeMs: ageMs, fiat: true });
   return { type: 'fiat', id: `FIAT:${symbol}:${a}>${b}`, symbol, fiat: symbol.split('/')[1], buyExchange: a, sellExchange: b, amount: usdt,
-    buyPrice: buy.avg, sellPrice: sell.avg, grossPct, fees: { buy: fa, sell: fb }, usdtNetwork: net, usdtWithdrawFee: wfee, rebalanceUsdtPerOp: rebalUsdt,
-    netFiat, netProfit: netUsdt, netPct, meetsMin: netPct >= MIN_PROFIT_PCT, sig: [buy.avg, sell.avg].map(x => x.toFixed(6)).join('|') };
+    buyPrice: r0.buy.avg, sellPrice: r0.sell.avg, buyLimit: r0.buy.worst, sellLimit: r0.sell.worst, grossPct: r0.grossSpreadPct, vwapSpreadPct: r0.vwapSpreadPct, slippagePct: r0.slippagePct, depthQuote: r0.depthQuote,
+    fees: { buy: fa, sell: fb }, usdtNetwork: net, usdtWithdrawFee: wfee, rebalanceUsdtPerOp: rebalUsdt, slippageCostUsdt: r0.slippageCost / mid, quoteAgeMs: ageMs,
+    netFiat, netProfit: netUsdt, netPct, meetsMin: chk.ok, rejected: chk.reasons, sig: [r0.buy.avg, r0.sell.avg].map(x => x.toFixed(6)).join('|') };
 }
 async function scanFiat(usdt) {
   const list = [], support = {};
   for (const symbol of FIAT_SYMBOLS) {
     const ids = []; for (const id of EXCHANGES) if (!FIAT_EXCLUDE.has((symbol + ':' + id).toLowerCase()) && await supports(id, symbol)) ids.push(id);
     support[symbol] = ids;
+    if (ids.length < filters().minExchanges) continue;
     const pairs = []; for (const a of ids) for (const b of ids) if (a !== b) pairs.push([a, b]);
     const qs = await Promise.all(pairs.map(([a, b]) => quoteFiat(a, b, symbol, usdt).catch(() => null)));
     for (const q of qs) if (q) list.push(q);
     if (global.gc) global.gc();
   }
   list.sort((x, y) => y.netProfit - x.netProfit);
-  fiatCache = { at: Date.now(), list, support };
+  fiatCache = { at: Date.now(), list, support, amount: usdt };
   return fiatCache;
 }
+let fiatBusy = false;
 async function fiatTick() {
-  if (!FIAT_ENABLED || STOPPED || memHigh()) return;
+  if (!FIAT_ENABLED || STOPPED || memHigh() || fiatBusy) return;
+  const mode = modeInfo().mode;
+  fiatBusy = true;
   try {
     const amt = autobot.amount || DEFAULT_AMOUNT;
     const { list } = await scanFiat(amt), now = Date.now();
-    // simula a melhor rota por par que tenha lucro líquido acima do mínimo (repete só com livro novo ou após SIM_REFILL_SEC)
+    // 2.1.0: a melhor rota por par que passe os filtros; a MESMA oportunidade (mesmo livro) só conta uma vez (SimDedupe)
     const done = new Set();
     for (const o of list) {
-      if (done.has(o.symbol) || !o.meetsMin || o.netProfit <= 0) continue;
-      const r = fiatRepeat.get(o.id); if (r && r.sig === o.sig && now - r.at < SIM_REFILL_SEC * 1000) continue;
-      done.add(o.symbol); fiatRepeat.set(o.id, { sig: o.sig, at: now });
-      record({ source: 'fiat-sim', type: 'fiat_sim', status: 'dry_run', symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, amount: o.amount,
+      if (done.has(o.symbol) || !o.meetsMin || o.netProfit <= FIAT_MIN_PROFIT_USDT) continue;
+      if (breaker.isOpen(o.buyExchange) || breaker.isOpen(o.sellExchange)) continue;
+      if (simDedupe.blocked(o.id, { buy: o.buyPrice, sell: o.sellPrice }, now)) { done.add(o.symbol); continue; }
+      done.add(o.symbol);
+      if (mode === 'LIVE_DEMO' || mode === 'DEMO') {
+        if (!autobot.enabled || autobot.paused || riskMgr.lossLimitHit()) continue;      // em LIVE-DEMO a execução é do Autobot
+        const rk = riskMgr.canOpen({ buyExchange: o.buyExchange, sellExchange: o.sellExchange, notional: amt });
+        if (!rk.ok) { if (rk.code === 'daily_loss') onLossLimit(); continue; }
+        const key = 'fiat:' + o.id + ':' + o.sig;
+        if (!idem.begin(key).ok) continue;
+        simDedupe.check(o.id, { buy: o.buyPrice, sell: o.sellPrice }, now);
+        const rid = crypto.randomBytes(6).toString('hex'); riskMgr.begin(rid, { buyExchange: o.buyExchange, sellExchange: o.sellExchange, notional: amt });
+        let pnl = 0;
+        try {
+          if (mode === 'DEMO') { pnl = o.netProfit; demoStats.pnl += pnl; demoStats.trades++; saveLedger(); record({ source: 'fiat-sim', type: 'fiat_sim', mode, status: 'dry_run', symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, amount: o.amount, netProfit: +pnl.toFixed(4), netPct: +o.netPct.toFixed(4), grossPct: +o.grossPct.toFixed(4), message: `DEMO ${o.symbol}: líquido ${o.netPct.toFixed(3)}% (capital virtual)` }); }
+          else { const t = await runLiveDemo({ symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, qty: amt, q: { ...o, expectedUsdt: o.netProfit }, source: 'fiat-sim', type: 'fiat_sim', usdtPerQuote: 1 / ((o.buyPrice + o.sellPrice) / 2) }); pnl = t.netProfit; idem.finish(key, { status: t.status }); }
+        } finally { riskMgr.end(rid, pnl); }
+        if (riskMgr.lossLimitHit()) onLossLimit();
+        continue;
+      }
+      // PAPER: só regista a simulação (deduplicada)
+      simDedupe.check(o.id, { buy: o.buyPrice, sell: o.sellPrice }, now);
+      record({ source: 'fiat-sim', type: 'fiat_sim', mode, status: 'dry_run', symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, amount: o.amount,
         netProfit: +o.netProfit.toFixed(4), netPct: +o.netPct.toFixed(4), grossPct: +o.grossPct.toFixed(4), rebalanceUsdtPerOp: +o.rebalanceUsdtPerOp.toFixed(4),
         message: `Simulação ${o.symbol}: compra USDT na ${o.buyExchange}, vende na ${o.sellExchange} — spread ${o.grossPct.toFixed(3)}%, líquido ${o.netPct.toFixed(3)}% (${o.netProfit.toFixed(2)} USDT)` });
     }
   } catch (e) { console.warn('[fiat] ' + e.message.slice(0, 120)); }
+  finally { fiatBusy = false; }
 }
 if (FIAT_ENABLED) setInterval(fiatTick, FIAT_SCAN_SEC * 1000);
 app.get('/api/fiat-opportunities', wrap(async (req, res) => {
-  const amt = Number(req.query.amount) || autobot.amount || DEFAULT_AMOUNT;
-  const c = Date.now() - fiatCache.at < 30000 ? fiatCache : await scanFiat(amt);
-  res.json({ ok: true, simulation: true, p2p: false, minProfitPct: MIN_PROFIT_PCT, bankFeePct: FIAT_BANK_FEE_PCT, inventoryOps: SIM_INV_OPS, support: c.support,
+  const amt = amountQ(req.query.amount, autobot.amount || DEFAULT_AMOUNT);
+  const c = Date.now() - fiatCache.at < 30000 && fiatCache.amount === amt ? fiatCache : await scanFiat(amt);
+  res.json({ ok: true, simulation: true, mode: modeInfo().mode, at: c.at ? new Date(c.at).toISOString() : null, p2p: false, minProfitPct: minPct(), bankFeePct: FIAT_BANK_FEE_PCT, inventoryOps: SIM_INV_OPS, support: c.support,
     opportunities: c.list.slice(0, Number(req.query.limit) || 15).map(({ sig, ...o }) => o) });
 }));
 
@@ -1875,6 +2136,11 @@ async function storageInit() {
       if (d.settings.autobot) autobot = { ...AUTOBOT_DEFAULT, ...d.settings.autobot };
       if (autobot.stopped || d.settings.stopped?.stopped) { STOPPED = true; console.log('Botão de emergência continua ATIVO'); }
       if (d.settings.sim_inventory && typeof d.settings.sim_inventory === 'object') simInv = d.settings.sim_inventory;
+      // 2.1.0: modo/filtros/risco, capital virtual LIVE-DEMO e deteção de paragem do servidor
+      if (d.settings.runtime && typeof d.settings.runtime === 'object') applyRuntime(d.settings.runtime);
+      if (d.settings.live_demo && d.settings.live_demo.ledger) { ledger = new risk.VirtualLedger(d.settings.live_demo.ledger); if (d.settings.live_demo.stats) demoStats = { ...demoStats, ...d.settings.live_demo.stats }; }
+      checkDowntime(d.settings.heartbeat && d.settings.heartbeat.at);
+      seedAll();
       writeJSON(AUTOBOT_FILE, autobot);
       db.setProviders({ pay: () => pay, users: () => users });
       console.log(`[db] Postgres pronto: ${memHist.length} registos recentes, ${users.length} contas, ${pay.orders.length} pedidos, ${pay.licenses.length} licenças, autobot ${autobot.enabled ? 'LIGADO' : 'desligado'}`);
@@ -1938,6 +2204,86 @@ if (PG) {
   setInterval(() => dbHousekeeping().catch(() => {}), 15 * 60000).unref();
   for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { console.log(`[db] ${sig}: a gravar o que falta antes de sair`); safeExit(); });
 }
+
+// ---------- 2.1.0: monitorização (paragem do servidor, cotações desatualizadas, ligação perdida, depeg, BD) ----------
+const HEARTBEAT_FILE = path.join(DATA_DIR, 'heartbeat.json');
+function checkDowntime(prevAt) {
+  const t = Date.parse(prevAt || '');
+  if (!Number.isFinite(t)) return;
+  const gapMin = (Date.parse(BOOT_AT) - t) / 60000;
+  if (gapMin > 5) alerts.raise(gapMin > 60 ? 'critico' : 'aviso', 'server_down', `Servidor esteve parado ~${gapMin >= 120 ? (gapMin / 60).toFixed(1) + ' h' : Math.round(gapMin) + ' min'} (último sinal ${new Date(t).toISOString()}, arranque ${BOOT_AT}). Render Free adormece/reinicia: considere keep-alive externo ou plano pago.`, { from: new Date(t).toISOString(), to: BOOT_AT });
+}
+if (!PG) { checkDowntime(readJSON(HEARTBEAT_FILE, {}).at); setTimeout(seedAll, 3000); }
+function heartbeat() { const v = { at: nowIso(), version: VERSION }; try { writeJSON(HEARTBEAT_FILE, v); } catch (e) {} if (PG && db.state.ready) db.setSetting('heartbeat', v); }
+setInterval(heartbeat, 60000).unref();
+const depegState = {};
+async function monitorTick() {
+  const now = Date.now();
+  // ligação perdida / dados desatualizados por corretora com chaves
+  for (const id of EXCHANGES.filter(hasKeys)) {
+    const st = breaker.state(id), last = qstats.lastBookAt[id];
+    if (st === 'aberto') alerts.raise('aviso', 'conn_' + id, `Ligação à ${id} perdida (${breaker.snapshot(id).lastError || 'erros seguidos'}) — rotas com esta corretora bloqueadas pelo disjuntor`);
+    else alerts.resolve('conn_' + id);
+    if (last && now - last > STALE_ALERT_SEC * 1000) alerts.raise('aviso', 'stale_' + id, `Cotações da ${id} desatualizadas há ${Math.round((now - last) / 1000)} s`);
+    else if (last) alerts.resolve('stale_' + id);
+  }
+  // BD
+  if (PG && db.state.ok === false) alerts.raise('critico', 'db', 'Base de dados indisponível: ' + (db.state.lastError || '')); else alerts.resolve('db');
+  // depeg: média dos preços médios de cada par estável contra 1,00
+  for (const sym of SYMBOLS) {
+    const mids = [];
+    for (const id of EXCHANGES) { const c = bookCache.get(id + '|' + sym); if (!c) continue; try { const b = await c.p; if (b.bids[0] && b.asks[0] && !core.isStale(b, 60000)) mids.push((b.bids[0][0] + b.asks[0][0]) / 2); } catch (e) {} }
+    if (!mids.length) continue;
+    const mid = mids.reduce((a, b) => a + b, 0) / mids.length, dev = Math.abs(mid - 1) * 100;
+    depegState[sym] = { mid, deviationPct: dev, exchanges: mids.length, at: nowIso() };
+    if (dev > DEPEG_ALERT_PCT) { alerts.raise('critico', 'depeg_' + sym, `Depeg ${sym}: preço médio ${mid.toFixed(5)} (desvio ${dev.toFixed(3)}% > ${DEPEG_ALERT_PCT}%) — Autobot em pausa`); if (!autobot.paused) { autobot.paused = true; autobot.pausedReason = 'depeg ' + sym; saveAutobot(); } }
+    else alerts.resolve('depeg_' + sym);
+  }
+}
+setInterval(() => monitorTick().catch(() => {}), 30000).unref();
+
+// ---------- 2.1.0: stablecoins — que pares existem (ccxt loadMarkets) e pontuação (corretoras, profundidade, desvio de 1,00) ----------
+let stableCache = { at: 0, data: null };
+async function stableReport() {
+  if (stableCache.data && Date.now() - stableCache.at < 15 * 60000) return stableCache.data;
+  const out = [];
+  for (const coin of STABLECOINS) {
+    if (coin === 'USDT') continue;
+    const sym = coin + '/USDT', exs = {};
+    for (const id of EXCHANGES) {                                   // uma de cada vez (memória do Render Free)
+      if (breaker.isOpen(id)) continue;
+      try {
+        const ex = client(id); await ensureMarkets(ex);
+        if (!ex.markets[sym]) continue;                               // o par não existe nesta corretora
+        const ob = await ex.fetchOrderBook(sym, 20);
+        if (ob.bids[0] && ob.asks[0]) exs[id] = { bid: ob.bids[0][0], ask: ob.asks[0][0], depthQuote: Math.min(core.depthNotional(ob.bids), core.depthNotional(ob.asks)) };
+      } catch (e) {}
+      if (global.gc) global.gc();
+    }
+    const sc = guard.scoreStable(sym, { exchanges: exs }, { depegPct: DEPEG_ALERT_PCT });
+    out.push({ ...sc, enabled: SYMBOLS.includes(sym), eligible: sc.exchanges >= 2, venues: Object.keys(exs) });
+  }
+  stableCache = { at: Date.now(), data: out };
+  return out;
+}
+app.get('/api/stablecoins', wrap(async (req, res) => {
+  const pairs = req.query.refresh === '1' || req.query.scan === '1' ? await stableReport() : (stableCache.data || null);
+  res.json({ ok: true, configured: STABLECOINS, enabled: SYMBOLS, rule: 'só pares com ≥2 corretoras; ativar = adicionar à variável SYMBOLS', depegAlertPct: DEPEG_ALERT_PCT, depeg: depegState, pairs, scannedAt: stableCache.at ? new Date(stableCache.at).toISOString() : null, hint: pairs ? null : 'use ?scan=1 para verificar (demora ~1 min)' });
+}));
+
+// ---------- 2.1.0: backtest sobre o histórico guardado (só dados passados, sem olhar para o futuro) ----------
+app.get('/api/backtest', wrap(async (req, res) => {
+  const days = Math.min(Math.max(Number(req.query.days) || 7, 1), 90);
+  const since = new Date(Date.now() - days * 86400000).toISOString();
+  let rows = histAll();
+  if (PG && db.state.ready && db.tradesSince) { try { rows = await db.tradesSince(since, ['fiat_sim', 'taker', null], 20000); } catch (e) {} }
+  rows = rows.filter(t => String(t.at) >= since && ['dry_run'].includes(t.status) && (t.type === 'fiat_sim' || !t.type || t.type === 'taker'));
+  const o = {}; for (const k of ['minNetPct', 'slippagePct', 'fillRatio', 'feePct', 'rebalancePerTrade', 'cooldownSec', 'capital']) if (req.query[k] != null && Number.isFinite(Number(req.query[k]))) o[k] = Number(req.query[k]);
+  if (o.fillRatio != null) o.fillRatio = Math.min(Math.max(o.fillRatio, 0), 1);
+  if (o.minNetPct == null) o.minNetPct = minPct();
+  const r = guard.backtest(rows, o);
+  res.json({ ok: true, days, source: PG ? 'postgres' : 'histórico local', simulated: true, note: 'Sobre registos de simulação: cada decisão usa só o registo do seu instante; aplica taxas, slippage, fill parcial e reequilíbrio; repetições do mesmo livro contam uma vez.', ...r });
+}));
 
 app.listen(PORT, () => console.log(`JET7 server ${VERSION} na porta ${PORT} — DRY_RUN=${DRY_RUN}`));
 // manter acordado no Render Free (adormece após 15 min sem visitas): ping ao próprio endereço público a cada 10 min

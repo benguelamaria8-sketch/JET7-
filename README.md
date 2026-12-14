@@ -1,4 +1,25 @@
-# JET7 2.0.0
+# JET7 2.1.0
+
+Servidor JET7 + página JET7 no mesmo endereço (PWA). **Só CEX.** `DRY_RUN=true` e o LIVE real continua bloqueado.
+
+## Novidades da 2.1.0 (resumo — detalhe em RELATORIO.md)
+- **Modo LIVE-DEMO por omissão**: o Autobot arranca ligado e corre o fluxo LIVE completo (deteção → validação de saldo → preparação das ordens com a precisão de cada corretora → execução IOC simulada no livro real, com fills parciais → completar perna sem prejuízo → reconciliação → histórico) contra **capital virtual** (125 USDT por corretora com chaves e o equivalente em cada moeda; BRL = 125 × cotação). Nenhuma ordem real é enviada. Modos: `DEMO`, `PAPER`, `LIVE_DEMO`, `LIVE` (este só com `DRY_RUN=false` **e** `LIVE_ARMED=true`).
+- **Lucro líquido correto**: VWAP de venda − VWAP de compra (profundidade do livro para o valor da operação) − taxas taker reais − slippage estimado − custo de reequilíbrio amortizado. O spread bruto deixou de contar como lucro.
+- **Cotações antigas descartadas** (`MAX_QUOTE_AGE_MS`), **simulações deduplicadas** (o mesmo livro conta uma vez até o preço mudar ou passar `SIM_DEDUPE_COOLDOWN_SEC`), filtros configuráveis (mínimo líquido, profundidade, slippage, máximo por trade, nº de corretoras).
+- **Risco**: limite de perda diária, exposição máxima por corretora, operações em simultâneo, chave de idempotência, disjuntor por corretora, controlos start/pause/resume/stop/emergência.
+- **Segurança**: limites de pedidos, bloqueio após tokens errados, comparação em tempo constante, segredos ocultados em logs e erros, PIN de demonstração removido (admin abre com o token do dono), `GET /api/keys` só mostra se há chave.
+- **Monitorização**: `/api/health` com estado por corretora, idade das cotações, pares, oportunidades, BD e Autobot; `/api/alerts` (depeg, dados desatualizados, ligação perdida, BD, limite de perda, servidor parado).
+- **Painel**: secção “Estado do sistema”, seletor de modo (LIVE bloqueado 🔒), controlos do Autobot, capital virtual, alertas e etiquetas **REAL / SIMULADO / INDISPONÍVEL / DESATUALIZADO** nos números.
+- **Backtest real** (`GET /api/backtest`) sobre o histórico guardado, sem olhar para o futuro.
+- Vigilância DEX desligada (`DEX_WATCH_ENABLED=false`).
+
+Novas rotas: `GET/POST /api/mode`, `GET/POST /api/settings`, `POST /api/autobot/control`, `GET /api/alerts`, `POST /api/alerts/ack`, `GET /api/demo`, `POST /api/demo/reset`, `GET /api/keys`, `GET /api/stablecoins?scan=1`, `GET /api/backtest?days=7`.
+
+Testes: `npm test` (unitários + arranque local + página; o teste da página precisa de `JSDOM_PATH` para um jsdom instalado à parte) e `npm run test:live` (dados públicos reais).
+
+---
+
+# JET7 2.0.0 (histórico)
 
 Servidor JET7 + página JET7 no mesmo endereço, instalável como app (PWA) no telemóvel e no computador.
 

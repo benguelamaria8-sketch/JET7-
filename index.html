@@ -784,6 +784,28 @@
       .x-al li.aviso { border-color: #7a3b17; color: #ffb58f; }
       .x-kv4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
     </style>
+    <style>
+      /* 2.2.0: Executive Dashboard e secções da Fase 2 (telemóvel primeiro) */
+      .x22 { display: flex; flex-direction: column; gap: 12px; margin-bottom: 18px; }
+      .x22 .shead { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+      .x22-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px; }
+      .x22-c { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+      .x22-c .lbl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+      .x22-c .fig { font-size: clamp(18px, 4.6vw, 26px); overflow-wrap: anywhere; margin: 0; }
+      .x22-c .sub { overflow-wrap: anywhere; margin: 0; }
+      .x22-nav { display: flex; flex-wrap: wrap; gap: 6px; }
+      .x22-nav a.chip { text-decoration: none; min-height: 36px; display: inline-flex; align-items: center; }
+      .x22-sec { display: flex; flex-direction: column; gap: 10px; }
+      .x22-sec > summary { cursor: pointer; list-style: none; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 44px; }
+      .x22-sec > summary::-webkit-details-marker { display: none; }
+      .x22-sec[open] > summary { margin-bottom: 8px; }
+      .x22-sec .x-row { flex-wrap: wrap; gap: 8px; align-items: center; }
+      .x22-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 8px; align-items: end; }
+      .x22-f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink3); }
+      .x22-f input[type="text"], .x22-f input[type="number"] { width: 100%; min-width: 0; }
+      .x22-emg { border-color: #5a2020 !important; color: #ff9b9b !important; }
+      @media (max-width: 560px) { .x22-grid { grid-template-columns: 1fr 1fr; } .x22-c .fig { font-size: 18px; } }
+    </style>
   </head>
   <body>
     <div class="shell">
@@ -826,6 +848,60 @@
           </div>
         </div>
         <p class="x-dban" id="demoBan">Modo Demo — saldo virtual de US$ 1.375 em stablecoins, nenhuma ordem real</p>
+        <!-- 2.2.0: EXECUTIVE DASHBOARD + secções da Fase 2 (acrescentado; o painel existente fica igual) -->
+        <section id="x22" class="x22" aria-labelledby="h-x22">
+          <div class="shead"><h2 class="num" id="h-x22"><i>★</i> executive dashboard</h2><span class="x-bd x-bd--na" id="x22Bd">INDISPONÍVEL</span><button class="chip" type="button" id="x22Refresh">Atualizar</button></div>
+          <p class="sub" id="x22Off">Ligue o servidor JET7 (botão REAL → Testar ligação, com o token do dono) para ver os valores. Cada número tem a etiqueta <b>REAL</b>, <b>SIMULADO</b> ou <b>INDISPONÍVEL</b>; o lucro ESTIMADO nunca é apresentado como realizado.</p>
+          <div class="x22-grid" id="x22Grid" aria-live="polite"></div>
+          <nav class="x22-nav" aria-label="Secções 2.2">
+            <a href="#x22-scanner" class="chip">Scanner</a><a href="#x22-risk" class="chip">Risk Shield</a><a href="#x22-sim" class="chip">Simulador</a><a href="#x22-cap" class="chip">Capital</a>
+            <a href="#x22-st" class="chip">Stablecoins</a><a href="#x22-perf" class="chip">Performance</a><a href="#x22-intel" class="chip">Inteligência</a><a href="#x22-audit" class="chip">Auditoria</a>
+          </nav>
+          <details class="card x22-sec" id="x22-scanner" open><summary><b>Scanner</b> <span class="x-bd x-bd--sim">SIMULADO · ESTIMADO</span></summary>
+            <div class="x-row"><label class="x22-f">Mín. líquido % <input type="number" step="0.01" id="scMin" inputmode="decimal" /></label><label class="x22-f"><input type="checkbox" id="scExec" /> só executáveis</label><button class="chip" type="button" id="scRefresh">Atualizar</button></div>
+            <p class="sub" id="scInfo">—</p>
+            <div class="x-tw"><table><thead><tr><th scope="col">Rota</th><th scope="col">Tipo</th><th scope="col" class="x-r">Líquido %</th><th scope="col" class="x-r">Lucro est.</th><th scope="col" class="x-r">Risco</th><th scope="col">Exec.</th></tr></thead><tbody id="scBody"></tbody></table></div>
+          </details>
+          <details class="card x22-sec" id="x22-risk" open><summary><b>Risk Shield</b> <span class="x-bd x-bd--na" id="rkBd">INDISPONÍVEL</span></summary>
+            <p class="sub" id="rkInfo">—</p>
+            <div class="x-ctl"><button class="btn x-btn x22-emg" type="button" id="rkEmg">⛔ Emergência (bloquear tudo)</button><button class="btn btn--ghost x-btn" type="button" id="rkRelease">Libertar</button><button class="chip" type="button" id="rkRefresh">Atualizar</button></div>
+            <div class="x-tw"><table><thead><tr><th scope="col">Quando</th><th scope="col">Rota</th><th scope="col">Decisão</th><th scope="col">Motivo</th></tr></thead><tbody id="rkBody"></tbody></table></div>
+          </details>
+          <details class="card x22-sec" id="x22-sim"><summary><b>Simulador</b> <span class="x-bd x-bd--sim">SIMULADO</span></summary>
+            <div class="x22-form">
+              <label class="x22-f">Compra <input type="text" id="simBuy" value="binance" autocomplete="off" /></label>
+              <label class="x22-f">Venda <input type="text" id="simSell" value="okx" autocomplete="off" /></label>
+              <label class="x22-f">Par <input type="text" id="simSym" value="USDC/USDT" autocomplete="off" /></label>
+              <label class="x22-f">Quantidade <input type="number" id="simQty" value="100" inputmode="decimal" /></label>
+              <label class="x22-f">Deriva (bps/s) <input type="number" id="simDrift" value="0" inputmode="decimal" /></label>
+              <button class="btn x-btn" type="button" id="simRun">Simular</button>
+            </div>
+            <p class="sub" id="simOut">Simulação sobre os livros atuais (profundidade, slippage, latência e parciais). Nenhuma ordem é enviada.</p>
+          </details>
+          <details class="card x22-sec" id="x22-cap"><summary><b>Capital</b> <span class="x-bd x-bd--na" id="capBd">INDISPONÍVEL</span></summary>
+            <div class="x-row"><button class="chip" type="button" id="capRefresh">Atualizar</button></div>
+            <div class="x-kv4" id="capKpi"></div>
+            <div class="x-tw"><table><thead><tr><th scope="col">Corretora</th><th scope="col">Origem</th><th scope="col" class="x-r">Total US$</th><th scope="col" class="x-r">Livre</th><th scope="col" class="x-r">%</th></tr></thead><tbody id="capBody"></tbody></table></div>
+            <p class="sub" id="capNote"></p>
+          </details>
+          <details class="card x22-sec" id="x22-st"><summary><b>Stablecoins</b> <span class="x-bd x-bd--na" id="stBd">INDISPONÍVEL</span></summary>
+            <div class="x-row"><button class="chip" type="button" id="stRefresh">Atualizar</button><span class="sub" id="stInfo"></span></div>
+            <div class="x-tw"><table><thead><tr><th scope="col">Moeda</th><th scope="col" class="x-r">Preço médio</th><th scope="col" class="x-r">Desvio %</th><th scope="col" class="x-r">Corretoras</th><th scope="col">Risco</th></tr></thead><tbody id="stBody"></tbody></table></div>
+          </details>
+          <details class="card x22-sec" id="x22-perf"><summary><b>Performance</b> <span class="x-bd x-bd--sim">SIMULADO</span></summary>
+            <div class="x-row"><button class="chip" type="button" id="pfRefresh">Atualizar</button><span class="sub" id="pfInfo"></span></div>
+            <div class="x-kv4" id="pfKpi"></div>
+            <div class="x-tw"><table><thead><tr><th scope="col">Estratégia (backtest)</th><th scope="col" class="x-r">Operações</th><th scope="col" class="x-r">P&amp;L líquido</th><th scope="col" class="x-r">Sucesso %</th><th scope="col" class="x-r">Drawdown</th></tr></thead><tbody id="pfBody"></tbody></table></div>
+          </details>
+          <details class="card x22-sec" id="x22-intel"><summary><b>Inteligência</b> <span class="x-bd x-bd--na" id="inBd">INDISPONÍVEL</span></summary>
+            <div class="x-row"><button class="chip" type="button" id="inRefresh">Atualizar</button></div>
+            <ul class="x-al" id="inList"><li>—</li></ul>
+          </details>
+          <details class="card x22-sec" id="x22-audit"><summary><b>Auditoria</b> <span class="x-bd x-bd--na" id="auBd">INDISPONÍVEL</span></summary>
+            <div class="x-row"><button class="chip" type="button" id="auRefresh">Atualizar</button><button class="chip" type="button" id="auCsv">Exportar CSV</button><span class="sub" id="auInfo"></span></div>
+            <div class="x-tw"><table><thead><tr><th scope="col">Quando</th><th scope="col">Modo</th><th scope="col">Rota</th><th scope="col">Estado</th><th scope="col" class="x-r">Previsto</th><th scope="col" class="x-r">Executado</th></tr></thead><tbody id="auBody"></tbody></table></div>
+          </details>
+        </section>
         <section class="card x-srv" id="srvPanel" aria-labelledby="srvT" hidden>
           <div class="x-row"><h3 id="srvT">Ligação ao servidor JET7</h3><span class="x-st x-st--off" id="srvSt" role="status">● Servidor não ligado</span><span class="x-b" id="srvDry" hidden></span></div>
           <div class="ctl">
@@ -1330,6 +1406,12 @@
         window.JET7.log = function (m, c) { log(m, c); };
         window.JET7.notify = function (k, m) { notify(k, m); };
         window.JET7.esc = function (v) { return esc(v); };
+        /* 2.2.0: leitura em texto (CSV da auditoria) com o mesmo token do dono */
+        window.JET7.rawGet = function (p, ms) {
+          var ctl = typeof AbortController !== "undefined" ? new AbortController() : null, to = setTimeout(function () { if (ctl) ctl.abort(); }, ms || 20000);
+          return fetch(API.url + p, { headers: { "Authorization": "Bearer " + $("srvTok").value.trim() }, signal: ctl ? ctl.signal : undefined })
+            .then(function (r) { clearTimeout(to); if (!r.ok) throw new Error("Erro HTTP " + r.status); return r.text(); }, function (e) { clearTimeout(to); throw new Error("Falha de rede"); });
+        };
         window.JET7.t = { ops: 0, opsErr: 0, bal: 0, balErr: 0 };
 
         /* ---------- nav ---------- */
@@ -3025,6 +3107,173 @@
         J.onConnect = function () { setTimeout(poll, 300); };
         setInterval(poll, 15000); setInterval(badges, 5000);
         badges(); renderEst();
+      })();
+    </script>
+    <script>
+      /* 2.2.0: Executive Dashboard e secções Scanner, Risk Shield, Simulador, Capital, Stablecoins, Performance, Inteligência e Auditoria.
+         Só leitura (GET) exceto: simulação (POST /api/sim, é só simulação) e emergência do Risk Shield (com confirmação). */
+      (function () {
+        var J = window.JET7 || {}, $ = function (id) { return document.getElementById(id); };
+        var e = function (v) { return J.esc ? J.esc(v) : String(v == null ? "" : v).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); };
+        var LB = { REAL: "x-bd--real", SIMULADO: "x-bd--sim", "INDISPONÍVEL": "x-bd--na" };
+        var on = function () { return !!(J.live && J.live()); };
+        var n = function (v, d) { var x = Number(v); return v != null && isFinite(x) ? x.toLocaleString("pt-PT", { minimumFractionDigits: d == null ? 2 : d, maximumFractionDigits: d == null ? 2 : d }) : "—"; };
+        var when = function (iso) { if (!iso) return "—"; var d = new Date(iso); return isNaN(d) ? "—" : d.toLocaleString("pt-PT", { hour: "2-digit", minute: "2-digit", second: "2-digit", day: "2-digit", month: "2-digit" }); };
+        function badge(label, txt) { var l = LB[label] ? label : "INDISPONÍVEL"; return '<span class="x-bd ' + LB[l] + '" data-label="' + l + '">' + e(txt || l) + "</span>"; }
+        function setBadge(el, label, txt) { if (!el) return; var l = LB[label] ? label : "INDISPONÍVEL"; el.className = "x-bd " + LB[l]; el.setAttribute("data-label", l); el.textContent = txt || l; }
+        function get(path, ms) { return J.api("GET", path, null, ms || 20000); }
+        function need() { if (!on()) { if (J.toast) J.toast("🔒 Ligue o servidor primeiro (REAL → Testar ligação)"); return false; } return true; }
+        function card(title, v, extra) {
+          v = v || {}; var lab = v.value == null ? "INDISPONÍVEL" : v.label, txt = v.kind === "ESTIMADO" ? "SIMULADO · ESTIMADO" : null;
+          var val = v.value == null ? "—" : (typeof v.value === "number" ? n(v.value, extra && extra.d != null ? extra.d : 2) + (extra && extra.suf ? extra.suf : "") : e(v.value));
+          return '<div class="card x22-c" data-k="' + e(title) + '"><span class="lbl">' + e(title) + " " + badge(lab, txt) + '</span><p class="fig">' + val + '</p><p class="sub">' + e(v.note || (extra && extra.note) || "") + "</p></div>";
+        }
+        /* ---------- Executive Dashboard ---------- */
+        var EX = null;
+        function renderExec() {
+          var g = $("x22Grid"); $("x22Off").hidden = on() && !!EX;
+          if (!on() || !EX) {
+            var na = { value: null };
+            g.innerHTML = ["Capital total", "Disponível", "Lucro REALIZADO", "Lucro ESTIMADO", "Rentabilidade diária", "Oportunidades", "Operações concluídas", "Risco atual", "Corretoras", "Autobot", "Serviços"].map(function (t) { return card(t, na); }).join("");
+            setBadge($("x22Bd"), "INDISPONÍVEL"); return;
+          }
+          var x = EX, svc = x.services || {}, ab = x.autobot || {}, ex = x.exchanges || {}, rk = x.risk || {}, op = x.opportunities || {}, cp = x.completed || {};
+          var abTxt = ab.stopped ? "PARAGEM DE EMERGÊNCIA" : ab.enabled ? (ab.paused ? "EM PAUSA" : "A CORRER") : "PARADO";
+          var svcBad = Object.keys(svc).filter(function (k) { return svc[k] && svc[k].label === "INDISPONÍVEL"; });
+          g.innerHTML = [
+            card("Capital total", x.capital && x.capital.total, { note: "US$" }), card("Disponível", x.capital && x.capital.available, { note: "US$" }),
+            card("Lucro REALIZADO", x.profit && x.profit.realized, { d: 4 }), card("Lucro ESTIMADO", x.profit && x.profit.estimated, { d: 4 }),
+            card("Lucro SIMULADO (hoje)", x.profit && x.profit.simulated, { d: 4 }), card("Rentabilidade diária", x.dailyReturnPct, { d: 4, suf: " %" }),
+            card("Oportunidades", { value: op.total ? op.total.value : null, label: op.total ? op.total.label : "INDISPONÍVEL", kind: "ESTIMADO", note: op.executable && op.executable.value != null ? op.executable.value + " executáveis · " + when(op.at) : "" }, { d: 0 }),
+            card("Operações concluídas", { value: cp.real && cp.simulated ? (cp.real.value || 0) + " reais · " + (cp.simulated.value || 0) + " simuladas" : null, label: cp.real && cp.real.value > 0 ? "REAL" : "SIMULADO", note: "hoje (UTC)" }),
+            card("Risco atual", { value: rk.level ? String(rk.level.value).toUpperCase() : null, label: rk.level ? rk.level.label : null, note: (rk.killSwitch ? "⛔ emergência ativa · " : "") + "limite de perda usado: " + n(rk.lossLimitUsedPct && rk.lossLimitUsedPct.value, 1) + " %" }),
+            card("Corretoras", { value: ex.ok ? ex.ok.value + " / " + ex.total + " OK" : null, label: "REAL", note: (ex.list || []).map(function (c) { return c.id + ":" + c.status; }).join(" · ") }),
+            card("Autobot", { value: abTxt, label: ab.label, note: ab.lastAction ? (ab.lastAction.message || ab.lastAction.status || "") : "" }),
+            card("Serviços", { value: svcBad.length ? svcBad.length + " com falha" : "OK", label: svcBad.length ? "INDISPONÍVEL" : "REAL", note: Object.keys(svc).map(function (k) { var s = svc[k] || {}; return k + ": " + (s.value == null ? "—" : s.value); }).join(" · ") })
+          ].join("");
+          setBadge($("x22Bd"), x.mode && x.mode.realOrders ? "REAL" : "SIMULADO", x.mode && x.mode.realOrders ? "ORDENS REAIS" : "SIMULADO · " + (x.mode ? x.mode.current : ""));
+        }
+        function pullExec() { if (!on()) { EX = null; renderExec(); return Promise.resolve(); } return get("/api/executive").then(function (j) { EX = j && j.ok && j.capital ? j : null; }, function () { EX = null; }).then(renderExec); }
+        /* ---------- Scanner ---------- */
+        function pullScanner() {
+          if (!on()) { $("scBody").innerHTML = '<tr><td colspan="6">INDISPONÍVEL — servidor não ligado</td></tr>'; return Promise.resolve(); }
+          var q = []; var m = parseFloat(String($("scMin").value).replace(",", ".")); if (isFinite(m)) q.push("minNetPct=" + m); if ($("scExec").checked) q.push("executable=1");
+          return get("/api/scanner" + (q.length ? "?" + q.join("&") : "")).then(function (j) {
+            var s = j.status || {}, c = j.counts || {};
+            $("scInfo").textContent = "Lucro ESTIMADO (não realizado) · último ciclo " + when(s.at) + " · " + (c.total || 0) + " rotas (" + (c.cex || 0) + " CEX, " + (c.triangular || 0) + " triangulares), " + (c.executable || 0) + " executáveis · " + (j.exchanges || []).join(", ");
+            $("scBody").innerHTML = (j.opportunities || []).map(function (o) {
+              var r = o.kind === "cex" ? o.symbol + " " + o.buyExchange + "→" + o.sellExchange : o.exchange + " " + o.symbol;
+              return "<tr><td>" + e(r) + "</td><td>" + e(o.kind) + '</td><td class="x-r">' + n(o.netPct, 4) + '</td><td class="x-r">' + n(o.netProfit, 4) + '</td><td class="x-r">' + (o.risk ? e(o.risk.score) : "—") + "</td><td>" + (o.executable ? "✓" : "—") + "</td></tr>";
+            }).join("") || '<tr><td colspan="6">Sem oportunidades neste ciclo.</td></tr>';
+          }, function (err) { $("scInfo").textContent = "INDISPONÍVEL: " + err.message; });
+        }
+        /* ---------- Risk Shield ---------- */
+        function pullRisk() {
+          if (!on()) { setBadge($("rkBd"), "INDISPONÍVEL"); $("rkInfo").textContent = "Servidor não ligado."; return Promise.resolve(); }
+          return get("/api/risk/status").then(function (j) {
+            setBadge($("rkBd"), "REAL", j.killSwitch && j.killSwitch.active ? "EMERGÊNCIA ATIVA" : "RISCO " + String(j.level || "").toUpperCase());
+            var st = j.state || {}, cf = j.config || {};
+            $("rkInfo").textContent = (j.killSwitch && j.killSwitch.active ? "⛔ Paragem de emergência: " + (j.killSwitch.reason || "") + ". " : "") + "Perda do dia " + n(st.dailyPnl, 4) + " / limite " + (cf.dailyLossLimit || "desligado") + " · perdas seguidas " + (st.consecutiveLosses || 0) + " · pernas órfãs " + ((st.orphans || []).length) + " · máx. por operação " + cf.maxCapitalPerOp + " · slippage máx. " + cf.maxSlippagePct + "% · cotação máx. " + cf.maxQuoteAgeMs + " ms.";
+            $("rkBody").innerHTML = (j.recentDecisions || []).slice(0, 15).map(function (d) { return "<tr><td>" + when(d.at) + "</td><td>" + e(d.type + " " + d.route) + "</td><td>" + (d.allowed ? "✓ permitido" : "✖ bloqueado") + "</td><td>" + e((d.reasons || []).join("; ")) + "</td></tr>"; }).join("") || '<tr><td colspan="4">Sem decisões ainda.</td></tr>';
+          }, function (err) { setBadge($("rkBd"), "INDISPONÍVEL"); $("rkInfo").textContent = "INDISPONÍVEL: " + err.message; });
+        }
+        function emergency(action, msg) {
+          if (!need()) return;
+          if (!window.confirm(msg)) return;
+          J.api("POST", "/api/risk/emergency", { action: action, reason: "painel" }, 15000).then(function (j) {
+            J.toast && J.toast(j.killSwitch && j.killSwitch.active ? "⛔ Emergência ativa: todas as operações bloqueadas" : "✅ Emergência libertada"); pullRisk(); pullExec();
+          }, function (err) { J.toast && J.toast("✖ " + err.message); });
+        }
+        /* ---------- Simulador ---------- */
+        function runSim() {
+          if (!need()) return;
+          var body = { buy: $("simBuy").value.trim().toLowerCase(), sell: $("simSell").value.trim().toLowerCase(), symbol: $("simSym").value.trim().toUpperCase(), qty: parseFloat(String($("simQty").value).replace(",", ".")), driftBpsPerSec: parseFloat(String($("simDrift").value).replace(",", ".")) || 0 };
+          $("simOut").textContent = "A simular…";
+          J.api("POST", "/api/sim", body, 30000).then(function (j) {
+            var p = j.predicted || {}, q = j.possible || {};
+            $("simOut").innerHTML = badge("SIMULADO") + " " + e(j.symbol + " " + j.buyExchange + "→" + j.sellExchange) + " · previsto: P&amp;L " + n(p.pnl, 4) + " (" + n(p.pnlPct, 4) + "%)" + (p.partial ? " · parcial" : "") + " · com latência/deriva: P&amp;L " + n(q.pnl, 4) + (q.orphanQty ? " · perna órfã " + n(q.orphanQty, 4) : "") + " · idade da cotação " + n(j.quoteAgeMs, 0) + " ms. Nenhuma ordem enviada.";
+          }, function (err) { $("simOut").textContent = "✖ " + err.message; });
+        }
+        /* ---------- Capital ---------- */
+        function pullCap() {
+          if (!on()) { setBadge($("capBd"), "INDISPONÍVEL"); $("capBody").innerHTML = '<tr><td colspan="5">INDISPONÍVEL — servidor não ligado</td></tr>'; return Promise.resolve(); }
+          return get("/api/capital", 45000).then(function (j) {
+            var r = j.real || {}, v = j.virtual || {};
+            setBadge($("capBd"), j.realLabel === "REAL" ? "REAL" : "SIMULADO", j.realLabel === "REAL" ? "REAL + SIMULADO (separados)" : "SIMULADO");
+            $("capKpi").innerHTML = card("Real · total", { value: j.realLabel === "REAL" ? r.totalUsd : null, label: "REAL" }) + card("Real · livre", { value: j.realLabel === "REAL" ? r.freeUsd : null, label: "REAL" }) +
+              card("Virtual · total", { value: v.totalUsd, label: "SIMULADO", note: "capital virtual LIVE-DEMO" }) + card("Virtual · livre", { value: v.freeUsd, label: "SIMULADO" });
+            var rows = [];
+            Object.keys(r.byExchange || {}).forEach(function (k) { var x = r.byExchange[k]; rows.push("<tr><td>" + e(k) + "</td><td>" + badge("REAL") + '</td><td class="x-r">' + n(x.totalUsd) + '</td><td class="x-r">' + n(x.freeUsd) + '</td><td class="x-r">' + n(x.pct, 1) + "</td></tr>"); });
+            Object.keys(v.byExchange || {}).forEach(function (k) { var x = v.byExchange[k]; rows.push("<tr><td>" + e(k) + "</td><td>" + badge("SIMULADO") + '</td><td class="x-r">' + n(x.totalUsd) + '</td><td class="x-r">' + n(x.freeUsd) + '</td><td class="x-r">' + n(x.pct, 1) + "</td></tr>"); });
+            $("capBody").innerHTML = rows.join("") || '<tr><td colspan="5">Sem saldos.</td></tr>';
+            $("capNote").textContent = (j.note || "") + ((v.unpriced || []).length ? " Moedas sem preço (não contadas): " + v.unpriced.join(", ") + "." : "") + " Recomendações de reequilíbrio nunca são executadas automaticamente.";
+          }, function (err) { setBadge($("capBd"), "INDISPONÍVEL"); $("capNote").textContent = "INDISPONÍVEL: " + err.message; });
+        }
+        /* ---------- Stablecoins ---------- */
+        function pullSt() {
+          if (!on()) { setBadge($("stBd"), "INDISPONÍVEL"); $("stBody").innerHTML = '<tr><td colspan="5">INDISPONÍVEL — servidor não ligado</td></tr>'; return Promise.resolve(); }
+          return get("/api/stables").then(function (j) {
+            setBadge($("stBd"), j.stables ? "REAL" : "INDISPONÍVEL"); $("stInfo").textContent = j.at ? "fotografia " + when(j.at) + " · a cada " + j.everyMin + " min" : "primeira leitura ainda a decorrer";
+            $("stBody").innerHTML = (j.stables || []).map(function (s) { return "<tr><td>" + e(s.coin) + '</td><td class="x-r">' + n(s.mid, 5) + '</td><td class="x-r">' + n(s.deviationPct, 3) + '</td><td class="x-r">' + (s.exchanges || 0) + "</td><td>" + e(s.riskLevel || "—") + (s.riskScore != null ? " (" + s.riskScore + ")" : "") + "</td></tr>"; }).join("") || '<tr><td colspan="5">Sem dados ainda.</td></tr>';
+          }, function (err) { setBadge($("stBd"), "INDISPONÍVEL"); $("stInfo").textContent = "INDISPONÍVEL: " + err.message; });
+        }
+        /* ---------- Performance ---------- */
+        function pullPerf() {
+          if (!on()) { $("pfInfo").textContent = "INDISPONÍVEL — servidor não ligado"; return Promise.resolve(); }
+          return get("/api/perf", 45000).then(function (j) {
+            var h = j.history7d || {};
+            $("pfInfo").textContent = "SIMULADO · " + (j.snapshots || 0) + " instantâneos de livros" + (j.from ? " (" + when(j.from) + " → " + when(j.to) + ")" : "");
+            $("pfKpi").innerHTML = card("Simulações 7 dias", { value: h.trades, label: "SIMULADO" }, { d: 0 }) + card("P&L simulado 7 dias", { value: h.netPnl, label: "SIMULADO" }, { d: 4 }) + card("Taxa de sucesso", { value: h.winRatePct, label: "SIMULADO" }, { d: 1, suf: " %" }) + card("Drawdown máx.", { value: h.maxDrawdown, label: "SIMULADO" }, { d: 4 });
+            $("pfBody").innerHTML = (j.backtest || []).map(function (b) { return "<tr><td>" + e(b.name) + '</td><td class="x-r">' + (b.trades || 0) + '</td><td class="x-r">' + n(b.netPnl, 4) + '</td><td class="x-r">' + n(b.winRatePct, 1) + '</td><td class="x-r">' + n(b.maxDrawdown, 4) + "</td></tr>"; }).join("") || '<tr><td colspan="5">Ainda sem instantâneos suficientes (o Scanner grava-os a cada ciclo).</td></tr>';
+          }, function (err) { $("pfInfo").textContent = "INDISPONÍVEL: " + err.message; });
+        }
+        /* ---------- Inteligência ---------- */
+        function pullIntel() {
+          if (!on()) { setBadge($("inBd"), "INDISPONÍVEL"); $("inList").innerHTML = "<li>INDISPONÍVEL — servidor não ligado</li>"; return Promise.resolve(); }
+          return get("/api/intel").then(function (j) {
+            setBadge($("inBd"), "SIMULADO", "CONSULTIVO");
+            $("inList").innerHTML = (j.lines || []).map(function (l) { return "<li>" + e(l) + "</li>"; }).join("") || "<li>Sem dados.</li>";
+          }, function (err) { setBadge($("inBd"), "INDISPONÍVEL"); $("inList").innerHTML = "<li>INDISPONÍVEL: " + e(err.message) + "</li>"; });
+        }
+        /* ---------- Auditoria ---------- */
+        function pullAudit() {
+          if (!on()) { setBadge($("auBd"), "INDISPONÍVEL"); $("auBody").innerHTML = '<tr><td colspan="6">INDISPONÍVEL — servidor não ligado</td></tr>'; return Promise.resolve(); }
+          return get("/api/audit?limit=50").then(function (j) {
+            var t = j.totals || {};
+            setBadge($("auBd"), t.real && t.real.n > 0 ? "REAL" : "SIMULADO", t.real && t.real.n > 0 ? "REAL + SIMULADO" : "SIMULADO");
+            $("auInfo").textContent = "Reais: " + (t.real ? t.real.n : 0) + " (realizado " + n(t.real && t.real.pnlRealized, 4) + ") · simuladas: " + (t.simulated ? t.simulated.n : 0) + " (P&L simulado " + n(t.simulated && t.simulated.pnlSimulated, 4) + ") · previsto (ESTIMADO) " + n(t.estimated && t.estimated.pnlEstimated, 4);
+            $("auBody").innerHTML = (j.entries || []).map(function (a) { return "<tr><td>" + when(a.at) + "</td><td>" + badge(a.mode === "REAL" ? "REAL" : "SIMULADO", a.mode) + "</td><td>" + e((a.symbol || "") + " " + (a.exchanges || []).join("→")) + "</td><td>" + e(a.status) + '</td><td class="x-r">' + n(a.pnlEstimated, 4) + " <small>EST.</small>" + '</td><td class="x-r">' + n(a.pnlRealized, 4) + " <small>" + e(a.pnlRealizedLabel === "REALIZADO" ? "REAL." : a.pnlRealizedLabel ? "SIM." : "") + "</small></td></tr>"; }).join("") || '<tr><td colspan="6">Sem registos.</td></tr>';
+          }, function (err) { setBadge($("auBd"), "INDISPONÍVEL"); $("auInfo").textContent = "INDISPONÍVEL: " + err.message; });
+        }
+        function auditCsv() {
+          if (!need()) return;
+          if (!J.rawGet) { J.toast && J.toast("✖ Exportação indisponível"); return; }
+          J.rawGet("/api/audit?format=csv", 30000).then(function (txt) {
+            var a = document.createElement("a"), url = URL.createObjectURL(new Blob([txt], { type: "text/csv;charset=utf-8" }));
+            a.href = url; a.download = "jet7-auditoria.csv"; document.body.appendChild(a); a.click(); setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 500);
+            J.toast && J.toast("⬇ CSV da auditoria exportado");
+          }, function (err) { J.toast && J.toast("✖ " + err.message); });
+        }
+        function all() { return Promise.all([pullExec(), pullScanner(), pullRisk(), pullCap(), pullSt(), pullPerf(), pullIntel(), pullAudit()]).catch(function () {}); }
+        $("x22Refresh").addEventListener("click", function () { if (need()) { all(); J.toast && J.toast("A atualizar…"); } else renderExec(); });
+        $("scRefresh").addEventListener("click", function () { if (need()) pullScanner(); });
+        $("scExec").addEventListener("change", function () { if (on()) pullScanner(); });
+        $("rkRefresh").addEventListener("click", function () { if (need()) pullRisk(); });
+        $("rkEmg").addEventListener("click", function () { emergency("engage", "PARAGEM DE EMERGÊNCIA (Risk Shield): bloqueia TODAS as operações (manuais, Autobot, triangulares, maker, fiat e transferências) até «Libertar». Confirmar?"); });
+        $("rkRelease").addEventListener("click", function () { emergency("release", "Libertar a paragem de emergência e voltar a permitir operações?"); });
+        $("simRun").addEventListener("click", runSim);
+        $("capRefresh").addEventListener("click", function () { if (need()) pullCap(); });
+        $("stRefresh").addEventListener("click", function () { if (need()) pullSt(); });
+        $("pfRefresh").addEventListener("click", function () { if (need()) pullPerf(); });
+        $("inRefresh").addEventListener("click", function () { if (need()) pullIntel(); });
+        $("auRefresh").addEventListener("click", function () { if (need()) pullAudit(); });
+        $("auCsv").addEventListener("click", auditCsv);
+        var prevConnect = J.onConnect;
+        J.onConnect = function () { if (prevConnect) { try { prevConnect(); } catch (er) {} } setTimeout(all, 500); };
+        setInterval(function () { if (on()) pullExec(); else if (EX) { EX = null; renderExec(); } }, 20000);
+        setInterval(function () { if (on()) { pullScanner(); pullRisk(); } }, 60000);
+        renderExec(); pullScanner(); pullRisk(); pullCap(); pullSt(); pullPerf(); pullIntel(); pullAudit();
+        window.JET7.x22 = { refresh: all, renderExec: renderExec };
       })();
     </script>
     <script>

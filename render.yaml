@@ -1,4 +1,4 @@
-# JET7 2.1 — Blueprint do Render (servidor + página PWA no mesmo endereço)
+# JET7 2.2.0 — Blueprint do Render (servidor + página PWA no mesmo endereço)
 # Segurança: DRY_RUN=true (simulação). Nunca mudar para false sem decisão explícita.
 services:
   - type: web
@@ -50,6 +50,11 @@ services:
         value: "300"
       - key: DEX_WATCH_ENABLED
         value: "false"
+      # ---------- 2.2.0 ----------
+      # Todas as variáveis novas são opcionais e têm omissão segura no código; não é preciso defini-las.
+      # WS_ENABLED=false (omissão): livros só por REST, como na 2.1. Para testar: WS_ENABLED=true WS_EXCHANGES=okx WS_MAX_SYMBOLS=12
+      # Outras (omissões): SCANNER_ENABLED=true, SCANNER_INTERVAL_SEC=60, SHIELD_MAX_CONSEC_LOSSES=3, LOG_LEVEL=info,
+      #   RECONCILE_EVERY_MIN=5, CLEANUP_EVERY_MIN=60, AUDIT_KEEP_DAYS=30, OPP_KEEP_DAYS=7, QUEUE_KEEP_DAYS=30, WS_MAX_RSS_MB=420
       # Segredos: o Render pede estes valores ao criar o Blueprint (não ficam no GitHub)
       # gerados pelo Render ao criar (veja-os em Environment); pode substituir pelos antigos
       - key: ACCESS_TOKEN

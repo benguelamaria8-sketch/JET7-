@@ -61,10 +61,10 @@ function createPgStore({ url, ssl = true, flushMs = 2500, log = console }) {
   const keyQ = new Map();          // uid|exchange -> enc | null (apagar)
   const saved = { pay: new Map(), lic: new Map(), users: new Map() }; // id -> JSON gravado (só reenvia o que mudou)
   let providers = { pay: () => null, users: () => null };
-  let flushTimer = null, flushing = null;
+  let flushTimer = null, flushing = null, closing = false;   // closing: 2.2.0 (ver close())
   const MAX_TRADE_Q = 20000;
 
-  function schedule() { if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; flush().catch(() => {}); }, flushMs); }
+  function schedule() { if (closing) return; if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; flush().catch(() => {}); }, flushMs); }
   function queueTrade(uid, t) { tradeQ.push({ uid: uid || '', t }); if (tradeQ.length > MAX_TRADE_Q) tradeQ.splice(0, tradeQ.length - MAX_TRADE_Q); schedule(); }
   function setSetting(key, value) { settingQ.set(key, value); schedule(); }
   function putKey(uid, exchange, enc) { keyQ.set((uid || '') + '|' + exchange, enc); schedule(); }
@@ -109,7 +109,7 @@ function createPgStore({ url, ssl = true, flushMs = 2500, log = console }) {
   }
 
   async function flush() {
-    if (!st.ready) { schedule(); return; }
+    if (!st.ready) { if (!closing) schedule(); return; }
     if (flushing) { await flushing; return flush(); }
     flushing = (async () => {
       try {
@@ -243,9 +243,11 @@ function createPgStore({ url, ssl = true, flushMs = 2500, log = console }) {
       pending: { trades: tradeQ.length, settings: settingQ.size, keys: keyQ.size }, pool: { max: 3, total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount },
       migratedFrom: st.migratedFrom, lastBackupAt: st.lastBackupAt, lastBackupError: st.lastBackupError, lastStatsAt: st.lastStatsAt };
   }
-  async function close() { clearTimeout(flushTimer); flushTimer = null; await flush().catch(() => {}); await pool.end(); }
+  // 2.2.0: close() antes de loadAll() (st.ready=false) fazia flush() reagendar um temporizador para sempre — o processo nunca saía.
+  // Agora, ao fechar, nada volta a ser agendado e o flush final só corre se a BD já tiver sido carregada.
+  async function close() { closing = true; clearTimeout(flushTimer); flushTimer = null; if (st.ready) await flush().catch(() => {}); await pool.end(); }
 
-  return { tradesSince, init, isEmpty, importLegacy, loadAll, queueTrade, setSetting, putKey, delKey, setProviders, flush, refreshDailyStats, dailyStats, allDailyStats, prune, counts, ping, status, state: st, close, tradeKey };
+  return { pool, tradesSince, init, isEmpty, importLegacy, loadAll, queueTrade, setSetting, putKey, delKey, setProviders, flush, refreshDailyStats, dailyStats, allDailyStats, prune, counts, ping, status, state: st, close, tradeKey };
 }
 
 module.exports = { createPgStore, tradeKey, cleanUrl };

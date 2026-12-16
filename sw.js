@@ -1,6 +1,6 @@
 // JET7 2.0 — service worker simples: guarda só os ficheiros estáticos da página para abrir sem rede.
 // Nunca guarda nem intercepta a API (/api, /client, /public/*, /ping): esses pedidos vão sempre direto ao servidor.
-const CACHE = 'jet7-static-2.0.0';
+const CACHE = 'jet7-static-2.2.0';
 const STATIC = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-512.png', '/icons/apple-touch-icon.png'];
 const isApi = p => p.startsWith('/api') || p.startsWith('/client') || p.startsWith('/public/') || p === '/public' || p === '/ping' || p === '/sw.js';
 

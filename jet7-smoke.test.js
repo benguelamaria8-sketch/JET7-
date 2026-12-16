@@ -30,7 +30,7 @@ test('servidor arranca em ficheiros locais (sem DATABASE_URL), DRY_RUN=true, mod
   t.after(() => s.child.kill('SIGKILL'));
   await s.ready;
   const h = await (await get(s.base, '/api/health')).json();
-  assert.equal(h.version, '2.1.0');
+  assert.equal(h.version, '2.2.0');
   assert.equal(h.dryRun, true);
   assert.equal(h.storage, 'gist'); assert.equal(h.db.enabled, false); assert.equal(h.db.fallback, 'ficheiros locais');
   assert.equal(h.mode.current, 'LIVE_DEMO'); assert.equal(h.mode.realOrders, false); assert.match(h.mode.liveBlocked, /DRY_RUN/);

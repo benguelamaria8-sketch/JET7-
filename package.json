@@ -1,15 +1,17 @@
 {
   "name": "jet7-server",
-  "version": "2.1.0",
-  "description": "JET7 2.1 — arbitragem CEX de stablecoins (DRY_RUN por defeito, modo LIVE-DEMO com capital virtual), página PWA integrada e Postgres opcional",
+  "version": "2.2.0",
+  "description": "JET7 2.2 — arbitragem CEX de stablecoins (DRY_RUN por defeito, modo LIVE-DEMO com capital virtual), scanner, fila idempotente, auditoria, WebSocket opcional, página PWA integrada e Postgres opcional",
   "main": "server.js",
   "scripts": {
     "start": "MALLOC_ARENA_MAX=2 node --max-old-space-size=300 --max-semi-space-size=4 --expose-gc server.js",
     "gerar-chaves": "node gerar-chaves.js",
-    "test": "node --test jet7.test.js jet7-smoke.test.js jet7-ui.test.js",
-    "test:unit": "node --test jet7.test.js",
+    "test": "node --test jet7.test.js jet7-livedemo.test.js jet7-scanner.test.js jet7-queue.test.js jet7-shield.test.js jet7-sim.test.js jet7-capital.test.js jet7-stable.test.js jet7-perf.test.js jet7-intel.test.js jet7-audit.test.js jet7-ws.test.js jet7-local-store.test.js storage-pg.test.js jet7-pg.test.js jet7-smoke.test.js jet7-ui.test.js jet7-ui22.test.js jet7-e2e.test.js",
+    "test:unit": "node --test jet7.test.js jet7-livedemo.test.js",
     "test:live": "node --test jet7-live.test.js",
-    "check": "node --check server.js && node --check storage-pg.js && node --check jet7-core.js && node --check jet7-risk.js && node --check jet7-guard.js"
+    "check": "node --check server.js && node --check storage-pg.js && node --check jet7-core.js && node --check jet7-risk.js && node --check jet7-guard.js && node --check jet7-scanner.js && node --check jet7-queue.js && node --check jet7-shield.js && node --check jet7-sim.js && node --check jet7-capital.js && node --check jet7-stable.js && node --check jet7-perf.js && node --check jet7-intel.js && node --check jet7-audit.js && node --check jet7-ws.js && node --check jet7-local-store.js && node --check jet7-pg-migrations.js && node --check jet7-test-mock.js && node --check gerar-chaves.js && node --check jet7.test.js && node --check jet7-livedemo.test.js && node --check jet7-scanner.test.js && node --check jet7-queue.test.js && node --check jet7-shield.test.js && node --check jet7-sim.test.js && node --check jet7-capital.test.js && node --check jet7-stable.test.js && node --check jet7-perf.test.js && node --check jet7-intel.test.js && node --check jet7-audit.test.js && node --check jet7-ws.test.js && node --check jet7-local-store.test.js && node --check storage-pg.test.js && node --check jet7-pg.test.js && node --check jet7-smoke.test.js && node --check jet7-ui.test.js && node --check jet7-ui22.test.js && node --check jet7-e2e.test.js && node --check jet7-live.test.js",
+    "test:e2e": "node --test --test-name-pattern=E2E jet7-e2e.test.js",
+    "test:all": "npm test && npm run test:live"
   },
   "keywords": [],
   "author": "",

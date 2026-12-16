@@ -120,7 +120,16 @@ async function liveDemoExecute(p) {
     if (L.get(p.buyExchange, quote) < needQuote()) { const r = L.rebalance(p.buyExchange, quote, needQuote(), p.rebalanceFee); if (r) { rebal.push(r); step('REEQUILÍBRIO SIMULADO', `${r.moved.toFixed(4)} ${quote} ${r.from}→${r.to}, custo ${r.fee.toFixed(4)}`); } }
     if (L.get(p.sellExchange, base) < p.qty) { const r = L.rebalance(p.sellExchange, base, p.qty, p.rebalanceFee); if (r) { rebal.push(r); step('REEQUILÍBRIO SIMULADO', `${r.moved.toFixed(4)} ${base} ${r.from}→${r.to}, custo ${r.fee.toFixed(4)}`); } }
   }
-  if (L.get(p.buyExchange, quote) < needQuote() || L.get(p.sellExchange, base) < p.qty) {
+  // 2.2.0: o reequilíbrio cobra taxa (p.ex. 0,01 → fica 124,99 e não 125). Em vez de cancelar, a operação é
+  // dimensionada a min(tamanho pedido, saldo virtual disponível por perna com margem para taxas); só cancela abaixo
+  // do mínimo útil (minQty da corretora ou minNotional na moeda de cotação, 1 por omissão). A taxa continua cobrada.
+  const minUseful = Math.max(Number(p.minQty) || 0, (p.minNotional != null ? Number(p.minNotional) || 0 : 1) / Math.max(p.buyLimit, 1e-12), 1e-9);
+  if (p.sizeToBalance !== false && afford() < p.qty && afford() >= minUseful) {
+    const q2 = afford() * (1 - 1e-9);
+    step('AJUSTAR TAMANHO', `${+p.qty.toFixed(6)} → ${q2.toFixed(6)} ${base} (saldo virtual disponível${rebal.length ? ' após reequilíbrio' : ''})`);
+    p = { ...p, qty: q2 };
+  }
+  if (p.qty < minUseful || L.get(p.buyExchange, quote) < needQuote() || L.get(p.sellExchange, base) < p.qty) {
     step('CANCELADO', 'Saldo virtual insuficiente');
     return { status: 'aborted', reason: 'saldo virtual insuficiente', steps, rebalances: rebal, filledBuy: 0, filledSell: 0, netProfit: 0 };
   }

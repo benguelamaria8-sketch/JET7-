@@ -1,4 +1,25 @@
-# JET7 2.1.0
+# JET7 2.2.0
+
+Servidor JET7 + página JET7 no mesmo endereço (PWA). **Só CEX.** `DRY_RUN=true` e o LIVE real continua bloqueado (nenhuma ordem real, nenhum levantamento, nenhuma transferência, sem DEX).
+
+## Novidades da 2.2.0 (resumo — detalhe em RELATORIO-2.2.md)
+- **Scanner** CEX–CEX e triangular sobre instantâneos de livros (`SCANNER_*`), com histórico de instantâneos.
+- **Fila de execução idempotente** (`jet7-queue.js`): a mesma chave só executa uma vez (memória, ficheiro e PostgreSQL), arranque marca operações a meio e reconcilia sem reexecutar.
+- **Escudo de risco** (`jet7-shield.js`): perdas consecutivas (`SHIELD_MAX_CONSEC_LOSSES`), emergência persistida que bloqueia todas as execuções.
+- **Auditoria** (`jet7-audit.js`) com exportação CSV; **logs JSON estruturados** (`LOG_LEVEL`).
+- **Simulador**, **capital**, **stablecoins**, **desempenho** e **inteligência** de rotas (`jet7-sim/capital/stable/perf/intel.js`).
+- **WebSocket opcional** para livros (`WS_ENABLED=false` por omissão → REST como na 2.1).
+- **Armazenamento local** em ficheiro quando não há BD (`jet7-local-store.js`) e **migrações PostgreSQL aditivas** (`jet7-pg-migrations.js`) com limpeza periódica.
+- **Painel**: Executive Dashboard no topo; painel antigo mantido.
+- **Correção LIVE-DEMO**: a operação passa a ser dimensionada ao saldo virtual disponível depois do reequilíbrio simulado (que continua a cobrar a sua taxa); deixou de haver cancelamentos por “saldo virtual insuficiente” por causa de 0,01.
+
+Novas rotas: `GET /api/executive`, `GET /api/scanner`, `GET /api/scanner/history`, `GET /api/queue`, `GET /api/audit` (`?format=csv`), `GET /api/risk/status`, `POST /api/risk/emergency`, `GET/POST /api/sim`, `GET /api/capital`, `GET /api/stables`, `GET /api/perf`, `GET /api/intel`.
+
+Testes: `npm test` (unitários, integração em ficheiro, PostgreSQL local se existir em `JET7_TEST_PG_URL`, página com jsdom via `JSDOM_PATH`, E2E), `npm run test:e2e`, `npm run test:live` (dados públicos reais) e `npm run check`.
+
+---
+
+# JET7 2.1.0 (histórico)
 
 Servidor JET7 + página JET7 no mesmo endereço (PWA). **Só CEX.** `DRY_RUN=true` e o LIVE real continua bloqueado.
 

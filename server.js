@@ -19,6 +19,7 @@ guard.patchConsole();   // nenhum segredo (chaves, tokens, DATABASE_URL) sai nos
 const scanner = require('./jet7-scanner');
 const shield = require('./jet7-shield');
 const simMod = require('./jet7-sim');
+const fiatXfer = require('./jet7-fiatxfer');   // 2.3.0: USDT/fiat com transferência (só simulação)
 const capitalMod = require('./jet7-capital');
 const stableMod = require('./jet7-stable');
 const perfMod = require('./jet7-perf');
@@ -29,7 +30,7 @@ const queueMod = require('./jet7-queue');
 const { createPgExtras } = require('./jet7-pg-migrations');
 const { createLocalStore } = require('./jet7-local-store');
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const PORT = process.env.PORT || 8080;
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 const MASTER_KEY = process.env.MASTER_KEY || '';
@@ -1398,10 +1399,11 @@ function routeLearning() {
   return map;
 }
 function stats24h() {
-  const since = new Date(Date.now() - 86400000).toISOString(), st = { since, maker: { tries: 0, fills: 0, profit: 0 }, taker: { sims: 0, executed: 0, profit: 0 }, triangular: { sims: 0, profit: 0 }, transfer: { started: 0 }, held: 0, rebalance: { count: 0, cost: 0 }, ignoredNoKeys: 0, fiat: { sims: 0, profit: 0, byPair: {} } };
+  const since = new Date(Date.now() - 86400000).toISOString(), st = { since, maker: { tries: 0, fills: 0, profit: 0 }, taker: { sims: 0, executed: 0, profit: 0 }, triangular: { sims: 0, profit: 0 }, transfer: { started: 0 }, held: 0, rebalance: { count: 0, cost: 0 }, ignoredNoKeys: 0, fiat: { sims: 0, profit: 0, byPair: {} }, fiatTransfer: { sims: 0, profit: 0, positive: 0 } };
   for (const t of histAll()) {
     if (t.at < since || t.source === 'client') continue;
     if (t.status === 'held') { st.held++; continue; }
+    if (t.type === 'fiat_transfer_sim') { st.fiatTransfer.sims++; st.fiatTransfer.profit += t.netProfit || 0; if ((t.netProfit || 0) > 0) st.fiatTransfer.positive++; continue; }
     if (t.type === 'fiat_sim') { st.fiat.sims++; st.fiat.profit += t.netProfit || 0; st.fiat.byPair[t.symbol] = (st.fiat.byPair[t.symbol] || 0) + 1; continue; }
     if (t.type === 'rebalance') { st.rebalance.count++; st.rebalance.cost += -(t.netProfit || 0); continue; }
     if ((t.buyExchange && !hasKeys(t.buyExchange)) || (t.sellExchange && !hasKeys(t.sellExchange))) { st.ignoredNoKeys++; continue; }
@@ -1413,6 +1415,7 @@ function stats24h() {
   }
   for (const k of ['maker', 'taker', 'triangular']) st[k].profit = Math.round(st[k].profit * 10000) / 10000;
   st.fiat.profit = Math.round(st.fiat.profit * 10000) / 10000;
+  st.fiatTransfer.profit = Math.round(st.fiatTransfer.profit * 10000) / 10000;
   st.rebalance.cost = Math.round(st.rebalance.cost * 10000) / 10000;
   st.totalProfit = Math.round((st.maker.profit + st.taker.profit + st.triangular.profit - st.rebalance.cost) * 10000) / 10000;
   return st;
@@ -2150,6 +2153,68 @@ app.get('/api/fiat-opportunities', wrap(async (req, res) => {
   const c = Date.now() - fiatCache.at < 30000 && fiatCache.amount === amt ? fiatCache : await scanFiat(amt);
   res.json({ ok: true, simulation: true, mode: modeInfo().mode, at: c.at ? new Date(c.at).toISOString() : null, p2p: false, minProfitPct: minPct(), bankFeePct: FIAT_BANK_FEE_PCT, inventoryOps: SIM_INV_OPS, support: c.support,
     opportunities: c.list.slice(0, Number(req.query.limit) || 15).map(({ sig, ...o }) => o) });
+}));
+
+// ---------- 2.3.0: USDT/fiat COM TRANSFERÊNCIA (SÓ SIMULAÇÃO) — comparar com o método simultâneo ----------
+// Compra USDT com BRL na A, "saca" por BEP20 (taxa real), espera FIAT_TX_DELAY_SEC, vende na B ao preço da CHEGADA,
+// desconta o PIX de regresso (FIAT_BANK_FEE_PCT). Nunca chama executeTransfer, nunca levanta nada, nunca envia ordens.
+const FIAT_TX_ENABLED = String(process.env.FIAT_TX_ENABLED ?? 'true').toLowerCase() !== 'false';
+const FIAT_TX_NETWORK = String(process.env.FIAT_TX_NETWORK || 'BEP20').toUpperCase();
+const FIAT_TX_DELAY_SEC = Math.max(Number(process.env.FIAT_TX_DELAY_SEC ?? 100) || 100, 10);
+const FIAT_TX_SCAN_SEC = Math.max(Number(process.env.FIAT_TX_SCAN_SEC ?? 300) || 300, 60);
+const fiatTx = { pending: new Map(), last: {}, checks: 0, started: 0, finished: 0, errors: 0, lastError: null };
+async function quoteFiatTransfer(a, b, symbol, usdt) {
+  const [ba, ca, cb] = await Promise.all([bookOf(a, symbol), networksOf(a), networksOf(b)]);
+  const net = fiatXfer.pickNetwork(commonNets(ca, cb, 'USDT'), FIAT_TX_NETWORK);
+  if (!net) return null;
+  const sb = await bookOf(b, symbol);
+  const r = fiatXfer.calcFiatTransfer({ buyBook: ba, sellBook: sb, usdt, feeBuy: takerFee(client(a), symbol), feeSell: takerFee(client(b), symbol), withdrawFee: net.fee, bankFeePct: FIAT_BANK_FEE_PCT });
+  return r ? { ...r, symbol, buyExchange: a, sellExchange: b, network: net.network, buyBook: ba } : null;
+}
+async function fiatTransferTick() {
+  if (!FIAT_TX_ENABLED || !FIAT_ENABLED || STOPPED || memHigh()) return;
+  const usdt = autobot.amount || DEFAULT_AMOUNT;
+  for (const symbol of FIAT_SYMBOLS) {
+    if (fiatTx.pending.has(symbol)) continue;
+    // candidatos: as 3 melhores rotas do scanner fiat (por spread bruto)
+    const cands = (fiatCache.list || []).filter(o => o.symbol === symbol && !breaker.isOpen(o.buyExchange) && !breaker.isOpen(o.sellExchange)).sort((x, y) => y.grossPct - x.grossPct).slice(0, 3);
+    let best = null;
+    for (const o of cands) { try { const q = await quoteFiatTransfer(o.buyExchange, o.sellExchange, symbol, usdt); if (q && (!best || q.netPct > best.netPct)) best = q; } catch (e) {} }
+    fiatTx.checks++;
+    if (!best) continue;
+    const { buyBook, ...shown } = best;
+    fiatTx.last[symbol] = { at: new Date().toISOString(), ...shown, meetsMin: best.netPct >= minPct() };
+    if (best.netPct < minPct()) continue;                    // como no vídeo: só "começa" se o líquido previsto passar o mínimo
+    fiatTx.started++;
+    const job = { symbol, startedAt: Date.now(), predicted: shown };
+    fiatTx.pending.set(symbol, job);
+    setTimeout(async () => {
+      try {
+        const sb = await bookOf(best.sellExchange, symbol);           // livro da CHEGADA
+        const r = fiatXfer.calcFiatTransfer({ buyBook, sellBook: sb, usdt, feeBuy: takerFee(client(best.buyExchange), symbol), feeSell: takerFee(client(best.sellExchange), symbol), withdrawFee: best.withdrawFee, bankFeePct: FIAT_BANK_FEE_PCT });
+        if (r) {
+          fiatTx.finished++;
+          record({ source: 'fiat-transfer-sim', type: 'fiat_transfer_sim', mode: modeInfo().mode, status: 'dry_run', symbol, buyExchange: best.buyExchange, sellExchange: best.sellExchange, amount: usdt,
+            network: best.network, withdrawFee: best.withdrawFee, received: +r.received.toFixed(4), delaySec: FIAT_TX_DELAY_SEC, buyPrice: +r.buyAvg.toFixed(6), sellPricePredicted: +best.sellAvg.toFixed(6), sellPrice: +r.sellAvg.toFixed(6),
+            predictedNetPct: +best.netPct.toFixed(4), netPct: +r.netPct.toFixed(4), netFiat: +r.netFiat.toFixed(4), netProfit: +r.netUsdt.toFixed(4), grossPct: +r.grossPct.toFixed(4),
+            message: `Simulação COM TRANSFERÊNCIA ${symbol}: compra na ${best.buyExchange}, saque ${best.network} (taxa ${best.withdrawFee} USDT), venda na ${best.sellExchange} após ${FIAT_TX_DELAY_SEC}s — previsto ${best.netPct.toFixed(3)}%, à chegada ${r.netPct.toFixed(3)}% (${r.netFiat.toFixed(2)} ${symbol.split('/')[1]})` });
+        }
+      } catch (e) { fiatTx.errors++; fiatTx.lastError = String(e.message || e).slice(0, 120); }
+      finally { fiatTx.pending.delete(symbol); }
+    }, FIAT_TX_DELAY_SEC * 1000).unref?.();
+  }
+}
+if (FIAT_TX_ENABLED && FIAT_ENABLED) setInterval(() => { fiatTransferTick().catch(e => { fiatTx.errors++; fiatTx.lastError = String(e.message || e).slice(0, 120); }); }, FIAT_TX_SCAN_SEC * 1000);
+app.get('/api/fiat-transfer', wrap(async (req, res) => {
+  const since = new Date(Date.now() - 86400000).toISOString();
+  let rows = histAll();
+  if (PG && db.state.ready && db.tradesSince) { try { rows = await db.tradesSince(since, ['fiat_sim', 'fiat_transfer_sim'], 20000); } catch (e) {} }
+  rows = rows.filter(t => String(t.at) >= since && (t.type === 'fiat_transfer_sim' || t.type === 'fiat_sim')).sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  res.json({ ok: true, simulation: true, realTransfers: false, enabled: FIAT_TX_ENABLED, network: FIAT_TX_NETWORK, delaySec: FIAT_TX_DELAY_SEC, scanSec: FIAT_TX_SCAN_SEC, bankFeePct: FIAT_BANK_FEE_PCT, minProfitPct: minPct(),
+    counters: { checks: fiatTx.checks, started: fiatTx.started, finished: fiatTx.finished, errors: fiatTx.errors, lastError: fiatTx.lastError },
+    pending: [...fiatTx.pending.values()].map(j => ({ symbol: j.symbol, startedAt: new Date(j.startedAt).toISOString(), predictedNetPct: j.predicted.netPct, route: j.predicted.buyExchange + '→' + j.predicted.sellExchange })),
+    lastCandidate: fiatTx.last, compare24h: fiatXfer.compareMethods(rows, since),
+    recent: rows.filter(t => t.type === 'fiat_transfer_sim').slice(0, Number(req.query.limit) || 20) });
 }));
 
 // ---------- 2.0.0: arranque do armazenamento Postgres, migração única, estatísticas diárias e cópia diária para o Gist ----------

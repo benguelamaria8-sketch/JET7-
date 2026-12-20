@@ -61,7 +61,7 @@ async function scenario(t, { mode, db, extraEnv }) {
   await t.test('arranque: versão 2.2.0, armazenamento e migrações', async () => {
     const hl = await until(async () => { const r = await h.req('GET', '/api/health'); return r.j && r.j.v22 && r.j.v22.migrations && (!db || (r.j.db && r.j.db.ready)) ? r.j : null; }, 60000);
     assert.ok(hl, 'health com v22.migrations');
-    assert.equal(hl.version, '2.2.0'); assert.equal(hl.dryRun, true); assert.equal(hl.mode.realOrders, false);
+    assert.equal(hl.version, '2.3.0'); assert.equal(hl.dryRun, true); assert.equal(hl.mode.realOrders, false);
     if (db) { assert.equal(hl.storage, 'postgres'); assert.equal(hl.v22.migrations, '2.2.0-b1'); const tb = await db.q(`SELECT count(*)::int n FROM information_schema.tables WHERE table_name IN ('jet7_sim_queue','jet7_trade_audit','jet7_opp_history','jet7_stable_snapshots','jet7_schema_migrations')`); assert.equal(tb.rows[0].n, 5); }
     else { assert.equal(hl.storage, 'gist'); assert.equal(hl.v22.migrations, 'ficheiro local'); }
   });

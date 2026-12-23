@@ -1,4 +1,95 @@
-# JET7 2.2.0
+# JET7 2.7.0
+
+Servidor JET7 + página JET7 no mesmo endereço (PWA). **Só CEX.** `DRY_RUN=true` por omissão e o LIVE real continua bloqueado (nenhuma ordem real, nenhum levantamento, nenhuma transferência). Nada na 2.7.0 desbloqueia o modo real.
+
+## Changelog 2.7.0
+Tudo continua em simulação: DRY_RUN=true, modo real bloqueado, nenhuma ordem, levantamento ou transferência real. Sem P2P, DEX nem on-chain.
+- **Pares novos, confirmados por corretora** (`jet7-pairs27.js`): `STABLE27_SYMBOLS` (USDS/USDT nas rotas CEX–CEX; EURC/USDC só para triangular) e `FIAT27_SYMBOLS` (USDT/EUR, USDT/USD, só simulação). Cada corretora confirma pelo seu loadMarkets; pares inexistentes ou **inativos** são ignorados (`supports()` já não aceita mercados inativos). DAI não entra (não há DAI/USDT; sucessor USDS). `GET /api/markets/check` (pares fora do conjunto carregado aparecem como **«não verificado»**, nunca «não existe») e `GET /api/pairs27`.
+- **Triangular de 3 pernas na mesma corretora** (`jet7-tri27.js`, `GET /api/tri27`): só pares confirmados entre `TRI27_ASSETS`; taxa taker por perna, VWAP pela profundidade real, slippage medido e reserva por perna. `TRI27_MODE=monitorizar` por omissão (só mostra); `simular` regista uma simulação apenas quando todos os critérios do Autobot 2.5 passam, incluindo saldo do ativo inicial na corretora. **Nunca executável** (nem a partir da tabela). MEXC fora por omissão. Com livros reais e taxas genéricas, os ciclos USDT/USDC/EUR lidos a 22/12 estavam todos negativos (−0,36% a −0,89%); o ciclo EURC de 3 pernas é impossível (só existe EURC/USDC).
+- **Indicadores Angola** (`jet7-fx27.js`, `GET /api/fx27?ccy=USDT|USD|EUR|AOA`): taxa de referência oficial do BNA (cache, timeout; falha → «indisponível» sem valores). Conversão, custo de conversão, diferença cambial CEX vs BNA e rentabilidade líquida na moeda. **Nenhuma CEX tem par AOA: valores em kwanza são só indicador.** USDT→USD 1:1 só como estimativa marcada quando não há livro USDT/USD.
+- **Custo bancário por moeda** (`jet7-fiat27.js`, `GET /api/fiat27`): `FIAT_BANK_FEE_PCT_<MOEDA>` e `FIAT_BANK_FEE_FIXED_<MOEDA>` em `quoteFiat`, `rebalanceFee` e na simulação com transferência. EUR/USD sem valor = **«por confirmar»** (visível na página).
+- **Avaliação Angola das corretoras** (`jet7-angola27.js`, `GET /api/angola27`): Binance, Bybit, OKX, KuCoin, Gate global e Bitget não proíbem Angola (não equivale a autorização BNA/CMC); Gate EU proíbe; MEXC por confirmar (403 intermitente).
+- **Oportunidades 2.4**: tipo «triangular» (sempre bloqueado na tabela) e filtro **Moeda** (fiat ou stablecoin).
+- **Página** (`jet7-ui27.js/.css`, só dono): seletor de moeda de referência AOA/USD/EUR, indicadores BNA com aviso, pares confirmados por corretora, custos fiat, triangulares e avaliação Angola. Cache `jet7-static-2.7.0`.
+- `/api/health` ganha o bloco `v27`. Sem migração de BD. Testes novos `jet7-v27.test.js` e `jet7-v27srv.test.js` (corretoras simuladas alargadas a EUR/triangular com `JET7_MOCK_EXTRA27=1`, BNA simulado local).
+- Memória (mesmo método da 2.6): pico 79 MB vs 78 MB na 2.6.0; com os pares EUR/triangular ativos e as rotas novas lidas a cada 2 s, pico 87 MB.
+
+## Changelog 2.6.0
+**Livro de ofertas e mercado spot — só leitura** (`jet7-market26.js`, só dono)
+- Escolha de corretora e par entre os suportados (só os pares configurados em `SYMBOLS`/`FIAT_SYMBOLS` que a corretora tem). Livro bid/ask com profundidade (níveis, quantidade, volume acumulado em base e cotação), melhor bid/ask, spread e preço médio, idade dos dados.
+- Gráfico de preços com candles (`fetchOHLCV`, intervalos 1m/5m/15m/1h/4h/1d quando a corretora suporta); sem candles → linha das últimas negociações. Últimas negociações (`fetchTrades`).
+- Dados diretos das corretoras por REST, reutilizando as instâncias ccxt, o retry curto e a saúde/disjuntor da 2.4.0 (corretora com disjuntor aberto → 503). Livro até 20 níveis reutiliza a cache partilhada de 3 s; cache curta própria (LRU, `MARKET26_CACHE_MAX`) e limites de tamanho (`MARKET26_*`) para não aumentar memória. **WebSockets continuam desligados por omissão.**
+- Painéis **Comprar / Vender só em simulação**: ordem a mercado ou limitada, preço médio, slippage, taxa (com a origem da taxa: conta / promo 0% / fixa / genérica), custo total ou receita líquida, parte que executaria já (taker) e parte que ficaria no livro (maker, sem garantia), avisos de profundidade e mínimos. «Simular» grava um registo **SIMULADO** (não entra no lucro nem nas operações de arbitragem). O botão de ordem real está **sempre desativado**, com explicação. Nenhuma rota chama `createOrder`.
+- Rotas: `GET /api/market26/meta`, `GET /api/market26/book`, `GET /api/market26/ohlcv`, `GET /api/market26/trades`, `POST /api/market26/simulate` (só calcula/regista simulação), `GET /api/market26/sims`.
+
+**Histórico e análise** (`jet7-history26.js` + `jet7-dash26.js`)
+- Histórico paginado das operações existentes (`trades` no Postgres ou `history.json`) **+ `jet7_exec_ops`** (operações 2.5 que não chegaram a `trades`, ex.: falhadas/interrompidas), sem contar a mesma operação duas vezes.
+- Filtros: datas, corretora, par, stablecoin, estado (concluída / parcial / cancelada / falhou / interrompida / mantida — por omissão sem as «mantidas», que são decisões sem envio), tipo e modo REAL/SIMULADO.
+- Resumos de lucro por operação, diário, semanal (começa à segunda) e mensal no fuso de Luanda (`TZ_OFFSET_MIN`), rentabilidade por corretora e por stablecoin, taxas pagas, volume negociado e curva de lucro acumulado / capital.
+- Regras: REAL e SIMULADO **sempre separados**; realizado só com ordens reais confirmadas (**= 0 enquanto não houver operações reais**); bruto, taxas, outros custos e líquido em campos próprios; valor desconhecido fica vazio (nunca inventado) com a origem do bruto indicada.
+- Rotas: `GET /api/history26`, `GET /api/history26/summary`, `GET /api/history26.csv`.
+
+**Exportação CSV** com os filtros aplicados: colunas `modo` (REAL/SIMULADO), `bruto`, `taxas`, `outros_custos`, `liquido`, `liquido_pct`, `realizado`, `bruto_origem`, `taxas_conhecidas`, etc.; escrita aos bocados, máximo `HISTORY26_CSV_MAX` linhas; proteção contra fórmulas no Excel.
+
+**Dashboard completo** (`GET /api/dash26`): saldo por corretora (real; mostra 0 quando o saldo lido é 0; «A LER» / «SEM CHAVE» / «INDISPONÍVEL» quando não há leitura), capital real disponível/comprometido, capital virtual **LIVE-DEMO** disponível/comprometido (inclui operações em curso), lucro realizado (REAL), não realizado (REAL) e simulado separados, rentabilidade % (real e simulada), nº de oportunidades (scanner, ESTIMADO), nº de operações, estado das ligações (os mesmos dados de `/api/exchange-health`), volume total, taxas, desempenho por corretora e gráfico de evolução do capital. Reutiliza saldos, capital virtual, scanner e saúde que já existiam.
+
+**Segurança**: rotas novas atrás do token do dono (middleware `/api`) com limites próprios por minuto (`MARKET26_RATE_PER_MIN`, `HISTORY26_RATE_PER_MIN`, `HISTORY26_CSV_PER_MIN`), além do limite geral. Sem migração de base de dados (só leitura das tabelas existentes; as simulações manuais ficam na chave `spot_sims_26` da tabela `settings` ou em `data/spot-sims-26.json`).
+
+**Página**: UI em `jet7-ui26.js`/`jet7-ui26.css` (o `index.html` só ganhou contentores e 2 entradas no menu lateral: «Dashboard» e «Livro de ofertas»; o histórico do servidor aparece no topo de «Histórico» e a curva em «Analytics»). Só para o dono; clientes e modo Demo não veem. Service worker `jet7-static-2.6.0`.
+
+Testes: `npm test` (novos `jet7-v26.test.js` — unitários — e `jet7-v26srv.test.js` — integração local com corretoras simuladas, sem ordens reais), `npm run check`.
+
+---
+
+# JET7 2.5.0 (histórico)
+## Changelog 2.5.0
+**Execução com 10 etapas em tempo real** (`jet7-exec25.js` + `jet7-exec25-adapters.js`)
+- Cada operação tem um id e passa por: 1 Iniciada · 2 Verificação de saldo · 3 Ordem de compra enviada · 4 Compra confirmada · 5 Transferência/movimentação necessária · 6 Ativo disponível no destino · 7 Ordem de venda enviada · 8 Venda confirmada · 9 Resultado calculado · 10 Concluída. Cada etapa tem estado (pendente / em curso / ok / falhou / n.a.), hora e detalhe; em simulação todas levam a marca **SIMULADO**.
+- Sequencial: compra → confirma → vende **no máximo o que foi comprado**. Etapas não executadas ficam «n.a.» com o motivo (nunca fingidas como ok).
+- Timeout por etapa (`EXEC_STEP_TIMEOUT_SEC`) e janela de confirmação (`EXEC_CONFIRM_TIMEOUT_SEC`, polling `EXEC_CONFIRM_POLL_MS`); confirmação que não chega → cancelamento seguro e leitura da quantidade preenchida.
+- Idempotência: `Idempotency-Key` (ou chave derivada rota+valor+10 s) verificada em memória, armazenamento e fila existente → repetição dá **409**.
+- Persistência das operações (PostgreSQL via `jet7-pg-migrations.js`, migração aditiva; ou ficheiro via `jet7-local-store.js`); arranque marca simulações interrompidas sem reexecutar. Limpeza: `EXEC_OPS_KEEP_DAYS`, `AUTOBOT_EVENTS_KEEP_DAYS`; memória: últimas `EXEC_MEM_OPS` operações.
+- Rotas (dono): `GET /api/exec/confirm` (janela de confirmação: capital, quantidade, preços, taxas, líquido esperado, riscos, saldo máximo utilizável), `POST /api/ops` (202 + id), `GET /api/ops`, `GET /api/ops/:id`, `GET /api/ops/:id/stream` (SSE), `POST /api/ops/:id/cancel`.
+
+**Botão de emergência** — `GET/POST /api/emergency`: ativo = nenhuma operação nova (**423**); as que já enviaram a compra terminam com segurança. Persiste após reinício. Retomar exige `confirm: "RETOMAR"`; o Autobot fica em pausa até ser retomado.
+
+**Autobot com 3 modos** (`jet7-autobot25.js`, `GET/POST /api/autobot25`, `/api/autobot25/approvals`, `/api/autobot25/activity`)
+- **Monitorização** (só deteta e regista) · **Semiautomático** (pedido de aprovação na página; expira por idade ou mudança de preço) · **Automático** (só simulação/LIVE-DEMO e só quando todos os critérios passam). Nada configurado → monitorização; 2.4 com Autobot ligado → automático (simulação). `EXEC25_AUTOBOT=true` faz o automático executar pelo motor de etapas. Intervalo mínimo `AUTOBOT_MIN_INTERVAL_SEC`.
+- Correção: `POST /api/autobot25` deixava de aplicar `enabled`/`amount`/`intervalSec` enviados (a parte 2.5 era validada sobre a configuração antiga).
+
+**Taxa da Gate 0% em stablecoins** (`jet7-fees.js`)
+- Desde 2026-12-17 a Gate cobra 0% maker e 0% taker em 18 pares spot de stablecoins, sem restrição VIP (site, app e API) — anúncio: https://www.gate.com/announcements/article/103375 . Pares: USDC/USDT, USD1/USDT, FDUSD/USDT, USDE/USDT, RLUSD/USDT, PYUSD/USDT, USDS/USDT, USDD/USDT, USDG/USDT, USDP/USDT, USDPT/USDT, TUSD/USDT, U/USDT, GHO/USDT, USAT/USDT, CRVUSD/USDT, USDT/USD, USDC/USD1.
+- O JET7 tenta primeiro a taxa real da conta (`fetchTradingFee` por par na Gate). Se a API devolver 0 → origem **conta**; se ainda devolver a taxa antiga ou falhar → aplica **0** com origem **promo 0%**. Os restantes pares da Gate (ex.: USDT/BRL) mantêm a taxa normal. `FEE_OVERRIDES` explícito continua a ganhar (**fixa**).
+- `GATE_ZERO_FEE_PAIRS` (lista separada por vírgulas) muda a lista; vazio/`none` desliga. Origem por par em `/api/exchange-health` (`feeSource` resumo + `feeSources` por par + `gateZeroFee`) e em `/api/fees`.
+
+**Página**: UI em `jet7-ui25.js`/`jet7-ui25.css` (janela de confirmação, etapas ao vivo, emergência fixa no topo, Autobot 3 modos), só para o dono. Service worker `jet7-static-2.5.0`.
+
+Testes: `npm test` (novos `jet7-v25.test.js`, `jet7-v25srv.test.js` — integração local com corretoras simuladas, sem ordens reais — e `jet7-fees.test.js`), `npm run check`.
+
+---
+
+# JET7 2.4.0 (histórico)
+
+## Changelog 2.4.0
+**Correções**
+- Painel executivo: `last24hSimulated` passa a somar as simulações USDT/BRL simultâneas (`fiat_sim`); a simulação **com transferência** (`fiat_transfer_sim`) aparece à parte em `last24hFiatTransferSimulated` e não entra no total (lógica em `jet7-stats24h.js`).
+- Clientes: o botão «Testar maker» deixa de aparecer em modo cliente; `POST /client/execute-maker` existe e responde 403 com mensagem clara (deixa de dar 404). Nada novo executa.
+- Taxas: `fetchTradingFees` e `fetchTradingFee` falham de forma independente (Bybit tenta primeiro a taxa por símbolo da conta); também lê a taxa dos pares fiat. Origem indicada como **conta** ou **genérica** em `/api/health`, `/api/fees` e `/api/exchange-health`.
+- MEXC 403 intermitente / OKX timeouts: leituras de livro e taxas com **retry curto** (2 tentativas extra, 250 ms → 1,5 s) e saúde por corretora: **degradada** após `DEGRADE_AFTER` falhas em `DEGRADE_WINDOW_SEC`, volta sozinha após `DEGRADE_RECOVER_SEC` sem falhas (`jet7-breaker.js`). Rotas com corretora degradada não são executáveis e o Autobot salta-as. Ordens e levantamentos **nunca** são repetidos.
+- CORS: deixa de ser `*`. `CORS_ORIGINS` (lista) — por omissão só a origem do Render (`RENDER_EXTERNAL_URL`) e pedidos da mesma origem (a PWA continua a funcionar). `ALLOWED_ORIGINS` antigo ainda é lido se `CORS_ORIGINS` não existir (`jet7-cors.js`).
+
+**Painel**
+- Barra **«Melhor rota agora»** no topo (modo REAL com token do dono): par, compra→venda, bruto, líquido, risco, executável sim/não com motivo e etiqueta SIMULADO/REAL vinda do servidor.
+- Oportunidades: tabela «Rotas do servidor» com filtros (corretora, par, stablecoin, tipo, líquido mínimo, liquidez mínima, risco máximo, só executáveis), colunas taxas, líquido, %, volume, slippage, tempo estimado, risco e estado; ordenada por líquido ajustado ao risco. Risco automático baixo/médio/alto (profundidade, slippage, idade dos dados, falhas recentes, transferência) em `jet7-risklevel.js`.
+- UI nova em ficheiros à parte: `jet7-ui24.js` e `jet7-ui24.css` (o `index.html` só ganhou os contentores). Service worker `jet7-static-2.4.0`.
+
+Novas rotas (dono): `GET /api/opps24` (filtros na query), `GET /api/best-route`, `GET /api/exchange-health`. Só leitura.
+
+Testes: `npm test` (novos `jet7-v24.test.js` e `jet7-v24srv.test.js`), `npm run check`.
+
+---
+
+# JET7 2.2.0 (histórico)
 
 Servidor JET7 + página JET7 no mesmo endereço (PWA). **Só CEX.** `DRY_RUN=true` e o LIVE real continua bloqueado (nenhuma ordem real, nenhum levantamento, nenhuma transferência, sem DEX).
 

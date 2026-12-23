@@ -29,8 +29,31 @@ const wsMod = require('./jet7-ws');
 const queueMod = require('./jet7-queue');
 const { createPgExtras } = require('./jet7-pg-migrations');
 const { createLocalStore } = require('./jet7-local-store');
+// 2.4.0: resiliência por corretora, CORS configurável, contador 24 h testável, risco e oportunidades com filtros
+const breakerMod = require('./jet7-breaker');
+const corsMod = require('./jet7-cors');
+const feesMod = require('./jet7-fees');                 // 2.5.0: taxa por par com origem (Gate 0% em stablecoins)
+const { summarize24h } = require('./jet7-stats24h');
+const opps24 = require('./jet7-opps24');
+// 2.5.0: execução com 10 etapas reais, adaptadores (simulação / real bloqueado), Autobot com 3 modos
+const exec25Mod = require('./jet7-exec25');
+const execAdapters = require('./jet7-exec25-adapters');
+const autobot25Mod = require('./jet7-autobot25');
+const riskLevel = require('./jet7-risklevel');
+// 2.6.0: livro de ofertas/mercado spot só de leitura + simulação de compra/venda, histórico/análise/CSV e dashboard completo
+const market26Mod = require('./jet7-market26');
+const dash26Mod = require('./jet7-dash26');
 
-const VERSION = '2.3.0';
+// 2.7.0: pares USDS/EURC/USDT-EUR/USDT-USD confirmados por loadMarkets, motor triangular (3 pernas, só monitorização/simulação),
+// indicadores BNA (AOA/USD/EUR, só informativos), custo bancário por moeda e avaliação Angola das corretoras
+const pairs27 = require('./jet7-pairs27');
+const tri27Mod = require('./jet7-tri27');
+const fx27Mod = require('./jet7-fx27');
+const fiat27 = require('./jet7-fiat27');
+const angola27 = require('./jet7-angola27');
+const CFG27 = pairs27.config(process.env);
+const TRI27_ON = CFG27.triMode !== 'desligado' && CFG27.triExchanges.length > 0;   // mercados do triangular só são carregados se o motor estiver ligado
+const VERSION = '2.7.0';
 const PORT = process.env.PORT || 8080;
 const ACCESS_TOKEN = process.env.ACCESS_TOKEN || '';
 const MASTER_KEY = process.env.MASTER_KEY || '';
@@ -39,11 +62,21 @@ const MIN_PROFIT_PCT = Number(process.env.MIN_PROFIT_PCT ?? 0.15);   // lucro l�
 const MAX_ORDER_QUOTE = Number(process.env.MAX_ORDER_QUOTE ?? 200);  // valor máximo por operação (na moeda de cotação)
 const DEFAULT_AMOUNT = Number(process.env.DEFAULT_AMOUNT ?? 50);     // quantidade base sugerida por oportunidade
 const MAX_ATTEMPTS = Number(process.env.MAX_ATTEMPTS ?? 3);
-const SYMBOLS = (process.env.SYMBOLS || 'USDC/USDT').split(',').map(s => s.trim()).filter(Boolean);
+const SYMBOLS_BASE = (process.env.SYMBOLS || 'USDC/USDT').split(',').map(s => s.trim()).filter(Boolean);
+// 2.7.0: + STABLE27_SYMBOLS cotados em USDT (USDS/USDT por omissão). Pares inexistentes/inativos são ignorados por supports().
+const SYMBOLS = pairs27.union(SYMBOLS_BASE, pairs27.cexStableSymbols(CFG27));
 const EXCHANGES = (process.env.EXCHANGES || 'binance,bybit,okx,kucoin,bitget,mexc,gate').split(',').map(s => s.trim()).filter(Boolean);
-const FIAT_SYMBOLS = (process.env.FIAT_SYMBOLS || 'USDT/BRL').split(',').map(s => s.trim()).filter(Boolean);
+const FIAT_SYMBOLS_BASE = (process.env.FIAT_SYMBOLS || 'USDT/BRL').split(',').map(s => s.trim()).filter(Boolean);
+// 2.7.0: + FIAT27_SYMBOLS (USDT/EUR, USDT/USD por omissão; só simulação, como USDT/BRL)
+const FIAT_SYMBOLS = pairs27.union(FIAT_SYMBOLS_BASE, CFG27.fiatSymbols);
+// 2.7.0: custo bancário de devolver o fiat, POR MOEDA (FIAT_BANK_FEE_PCT_<MOEDA>, FIAT_BANK_FEE_FIXED_<MOEDA>); EUR/USD sem valor = "por confirmar"
+const BANK27 = fiat27.bankConfig(process.env, pairs27.union(['BRL', 'EUR', 'USD'], FIAT_SYMBOLS.map(fiat27.fiatOf).filter(Boolean)));
+const bank27Of = ccy => BANK27[ccy] || { pct: Number(process.env.FIAT_BANK_FEE_PCT ?? 0) || 0, fixed: 0, status: 'por confirmar', source: 'moeda sem configuração' };
+// percentagem efetiva para uma transferência de amountFiat (pct + fixo ÷ valor); fixo amortizado por invOps operações
+const bankPctEff27 = (ccy, amountFiat, invOps = 1) => { const b = bank27Of(ccy); return b.pct + (amountFiat > 0 ? (b.fixed / Math.max(1, invOps)) / amountFiat * 100 : 0); };
 const COINS = [...new Set(SYMBOLS.flatMap(s => s.split('/')))];
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || '*').split(',').map(s => s.trim());
+// 2.4.0: CORS_ORIGINS (ou ALLOWED_ORIGINS) — por omissão só a própria origem do Render + mesma origem (já não é '*')
+const CORS_CFG = corsMod.parseOrigins(process.env);
 
 // ---------- 2.1.0: modos, filtros, risco e monitorização (todos configuráveis por variáveis de ambiente) ----------
 const ENV = process.env;
@@ -74,6 +107,17 @@ const realOrdersAllowed = () => modeInfo().realOrders === true;   // ÚNICA port
 const SIM = () => !realOrdersAllowed();                    // true = simulação (DEMO, PAPER, LIVE_DEMO ou LIVE bloqueado)
 const riskMgr = new risk.RiskManager(RISK_DEFAULTS);
 const breaker = new risk.CircuitBreaker({ threshold: core.num(ENV.CB_THRESHOLD, 5), cooldownMs: core.num(ENV.CB_COOLDOWN_SEC, 300) * 1000 });
+// 2.4.0: saúde por corretora ("degradada" após DEGRADE_AFTER falhas em DEGRADE_WINDOW_SEC; volta a "ok" após DEGRADE_RECOVER_SEC sem falhas).
+// Todas as falhas/sucessos que já alimentavam o disjuntor alimentam também a saúde (um só ponto de entrada).
+const exHealth = breakerMod.healthFromEnv(ENV);
+const READ_RETRY = breakerMod.retryOptsFromEnv(ENV);
+{ const bf = breaker.failure.bind(breaker), bs = breaker.success.bind(breaker);
+  breaker.failure = (id, e) => { exHealth.failure(id, e); return bf(id, e); };
+  breaker.success = (id, ms) => { exHealth.success(id); return bs(id, ms); }; }
+// leituras de mercado com retry curto (timeouts OKX, 403 intermitente MEXC). NUNCA usado para ordens/levantamentos.
+const readRetry = (id, fn) => breakerMod.retry(fn, { ...READ_RETRY, onRetry: () => exHealth.retried(id) });
+const degraded = id => exHealth.isDegraded(id);
+const hSnap = id => { const x = exHealth.snapshot(id); if (x.lastHealthError) x.lastHealthError = guard.redact(x.lastHealthError); return x; };   // mensagens sem segredos
 const idem = new risk.IdempotencyStore({ ttlMs: 15 * 60000 });
 const alerts = new guard.AlertCenter();
 const simDedupe = new core.SimDedupe({ cooldownMs: SIM_DEDUPE_COOLDOWN_SEC * 1000, priceTolBps: SIM_DEDUPE_TOL_BPS });
@@ -161,6 +205,13 @@ const hasKeys = id => !!ownerKeys()[id] || !!envCreds(id).apiKey;
 // carrega mercados UMA corretora de cada vez e guarda só os pares do JET7 (poupa centenas de MB no Render Free)
 let marketLock = Promise.resolve();
 const KEEP_COINS = () => new Set(SYMBOLS.flatMap(x => x.split('/')).concat(['BNB', 'KCS', 'MX', 'GT', 'BGB'], STABLECOINS));   // 2.1.0: + lista de stablecoins (só X/USDT spot)
+// um mercado é guardado na poda? (também diz se um par pedido a /api/markets/check foi coberto pelo carregamento leve)
+// 2.7.0: + mercados do triangular (só entre TRI27_ASSETS, spot)
+function keepMarketPred(m, keep = KEEP_COINS()) {
+  return !!(m && (SYMBOLS.includes(m.symbol) || FIAT_SYMBOLS.includes(m.symbol) || (m.spot && keep.has(m.base) && (m.quote === 'USDT' || (SCAN_KEEP_USDC && m.quote === 'USDC' && SCAN_TRI_ASSETS.includes(m.base)))) || (TRI27_ON && pairs27.keepMarket(m, CFG27))));
+}
+// par coberto pelo carregamento leve: se não estiver nos mercados guardados, então não existe (ou não é spot) nessa corretora
+const coveredSymbol27 = sym => { const [base, quote] = String(sym).split('/'); return keepMarketPred({ symbol: sym, base, quote, spot: true }); };
 async function ensureMarkets(ex) {
   if (ex.markets) return ex.markets;
   const run = marketLock.then(async () => {
@@ -171,7 +222,7 @@ async function ensureMarkets(ex) {
     if (ex.id === 'binance') { try { list = await ex.fetchMarkets({ showPermissionSets: false, symbolStatus: 'TRADING' }); } catch (e) { list = await ex.fetchMarkets({ showPermissionSets: false }); } }
     else list = await ex.fetchMarkets();
     const keep = KEEP_COINS(), mk = [];
-    for (const m of list) if (m && (SYMBOLS.includes(m.symbol) || FIAT_SYMBOLS.includes(m.symbol) || (m.spot && keep.has(m.base) && (m.quote === 'USDT' || (SCAN_KEEP_USDC && m.quote === 'USDC' && SCAN_TRI_ASSETS.includes(m.base)))))) mk.push(m);
+    for (const m of list) if (keepMarketPred(m, keep)) mk.push(m);
     list = null;
     ex.setMarkets(mk);
     if (global.gc) global.gc();
@@ -184,7 +235,7 @@ const marketFail = {}; // corretora indisponível (ex.: bloqueio regional) -> te
 async function supports(id, symbol) {
   if (marketFail[id] && Date.now() - marketFail[id] < 60000) return false;
   if (breaker.isOpen(id)) return false;                  // 2.1.0: disjuntor aberto = corretora fora das rotas
-  try { const m = await ensureMarkets(client(id)); delete marketFail[id]; return !!m[symbol]; }
+  try { const m = await ensureMarkets(client(id)); delete marketFail[id]; return pairs27.usable(m, symbol); }   // 2.7.0: mercado inativo/não spot = ignorado
   catch (e) { marketFail[id] = Date.now(); breaker.failure(id, e); console.warn(`[${id}] mercados indisponíveis: ${e.message.slice(0, 120)}`); return false; }
 }
 
@@ -216,25 +267,43 @@ async function _refreshFees(id) {
   const c = accountFees[id];
   if (c && Date.now() - c.at < (c.error ? 600000 : FEE_TTL)) return;
   if (!hasKeys(id)) return;
-  const ex = client(id), fees = {}, makers = {};
+  const ex = client(id), fees = {}, makers = {}, feeErrors = [];
   let gtDiscount = false;
   try {
     await ensureMarkets(ex);
-    const syms = SYMBOLS.filter(s => ex.markets[s]);
-    if (ex.has.fetchTradingFees) {
-      const all = await ex.fetchTradingFees();
-      for (const s of syms) { if (all[s] && typeof all[s].taker === 'number') fees[s] = all[s].taker; if (all[s] && typeof all[s].maker === 'number') makers[s] = all[s].maker; }
-      if (id === 'gate') gtDiscount = Object.values(all).some(f => f?.info?.gt_discount === true);
-    }
-    if (ex.has.fetchTradingFee) {
-      for (const s of syms.filter(s => fees[s] === undefined)) {
-        try { const f = await ex.fetchTradingFee(s); if (typeof f.taker === 'number') fees[s] = f.taker; if (typeof f.maker === 'number') makers[s] = f.maker; } catch (e) {}
+    // 2.4.0: também os pares fiat (USDT/BRL); fetchTradingFees e fetchTradingFee falham de forma independente
+    // (antes, um erro em fetchTradingFees deitava fora tudo e a Bybit ficava sempre com a taxa genérica do mercado)
+    const syms = [...new Set(SYMBOLS.concat(FIAT_SYMBOLS))].filter(s => ex.markets[s]);
+    const perSymbolFirst = id === 'bybit';                   // Bybit V5: /v5/account/fee-rate por símbolo é o caminho fiável
+    const bulk = async () => {
+      if (!ex.has.fetchTradingFees) return;
+      try {
+        const all = await readRetry(id, () => ex.fetchTradingFees());
+        for (const s of syms) { if (fees[s] !== undefined) continue; if (all[s] && typeof all[s].taker === 'number') fees[s] = all[s].taker; if (all[s] && typeof all[s].maker === 'number') makers[s] = all[s].maker; }
+        if (id === 'gate') gtDiscount = Object.values(all).some(f => f?.info?.gt_discount === true);
+      } catch (e) { feeErrors.push('fetchTradingFees: ' + guard.redact(e.message).slice(0, 100)); }
+    };
+    const single = async () => {
+      if (!ex.has.fetchTradingFee) return;
+      for (const s of syms.filter(s => fees[s] === undefined).slice(0, 8)) {
+        try { const f = await readRetry(id, () => ex.fetchTradingFee(s)); if (typeof f.taker === 'number') fees[s] = f.taker; if (typeof f.maker === 'number') makers[s] = f.maker; }
+        catch (e) { feeErrors.push('fetchTradingFee ' + s + ': ' + guard.redact(e.message).slice(0, 100)); }
+      }
+    };
+    if (perSymbolFirst) { await single(); await bulk(); } else { await bulk(); await single(); }
+    // 2.5.0: Gate — pares da promoção 0%: confirmar a taxa real da conta par a par (fetchTradingFee). Se a API ainda devolver
+    // a taxa antiga ou falhar, takerFee/makerFee aplicam 0 com origem "promo 0%" (jet7-fees.js)
+    if (id === 'gate' && ex.has.fetchTradingFee) {
+      for (const s of syms.filter(s => GATE_ZERO_FEE_PAIRS.has(s) && fees[s] !== 0).slice(0, 8)) {
+        try { const f = await readRetry(id, () => ex.fetchTradingFee(s)); if (typeof f.taker === 'number') fees[s] = f.taker; if (typeof f.maker === 'number') makers[s] = f.maker; }
+        catch (e) { feeErrors.push('fetchTradingFee ' + s + ' (promo 0%): ' + guard.redact(e.message).slice(0, 100)); }
       }
     }
     if (id === 'gate' && !gtDiscount) {
       for (const s of syms) { try { const f = await ex.fetchTradingFee(s); if (f?.info?.gt_discount === true) { gtDiscount = true; } break; } catch (e) { break; } }
     }
-    accountFees[id] = { at: Date.now(), fees, makers, gtDiscount };
+    if (!Object.keys(fees).length && feeErrors.length) throw new Error(feeErrors[0]);
+    accountFees[id] = { at: Date.now(), fees, makers, gtDiscount, partialErrors: feeErrors.length ? feeErrors.slice(0, 3) : undefined };
   } catch (e) {
     accountFees[id] = { at: Date.now(), fees: accountFees[id]?.fees || {}, makers: accountFees[id]?.makers || {}, error: guard.redact(e.message).slice(0, 160) };
   }
@@ -242,24 +311,30 @@ async function _refreshFees(id) {
 // taxas fixas por corretora/par (ex.: OKX Brasil cobra 0,40% taker em pares BRL). Formato: corretora:PAR:taxa,...
 const FEE_OVERRIDES = Object.fromEntries(String(process.env.FEE_OVERRIDES ?? 'okx:USDT/BRL:0.004').split(',').map(x => x.trim()).filter(Boolean)
   .map(x => { const p = x.split(':'); return [p[0] + '|' + p[1], Number(p[2])]; }).filter(([, v]) => Number.isFinite(v)));
-function takerFee(ex, symbol) {
-  const ov = FEE_OVERRIDES[ex.id + '|' + symbol];
-  if (typeof ov === 'number') return ov;
+// 2.5.0: Gate 0% maker/taker em 18 pares de stablecoins desde 2026-12-17 (jet7-fees.js; GATE_ZERO_FEE_PAIRS configura a lista)
+const GATE_ZERO_FEE_PAIRS = feesMod.parseZeroFeePairs(process.env.GATE_ZERO_FEE_PAIRS);
+function feeInfo(ex, symbol, side = 'taker') {
   const m = ex.markets && ex.markets[symbol];
-  const real = accountFees[ex.id]?.fees?.[symbol];
-  const base = typeof real === 'number' ? Math.abs(real) : (m && typeof m.taker === 'number' ? m.taker : 0.001);
+  return feesMod.resolveFee({ exchange: ex.id, symbol, side, override: FEE_OVERRIDES[ex.id + '|' + symbol],
+    account: side === 'taker' ? accountFees[ex.id]?.fees?.[symbol] : accountFees[ex.id]?.makers?.[symbol],
+    market: m ? (side === 'taker' ? m.taker : m.maker) : undefined, zeroPairs: GATE_ZERO_FEE_PAIRS });
+}
+function takerFee(ex, symbol) {
+  const r = feeInfo(ex, symbol, 'taker');
+  if (r.source === 'fixa' || r.promo) return r.fee;                 // override fixo ou promoção 0% da Gate: sem descontos por cima
   // a Gate já devolve a taxa com desconto GT quando está ligado (gt_taker_fee): não aplicar o desconto duas vezes
-  const already = typeof real === 'number' && ex.id === 'gate' && accountFees.gate?.gtDiscount;
-  return discountOn(ex.id) && !already ? base * FEE_MULT[ex.id] : base;
+  const already = r.source === 'conta' && ex.id === 'gate' && accountFees.gate?.gtDiscount;
+  return discountOn(ex.id) && !already ? r.fee * FEE_MULT[ex.id] : r.fee;
 }
 
 
 // taxa maker (ordem limitada que fica no livro). Pode ser 0 ou negativa (rebate) — usa-se o valor real com sinal.
 function makerFee(ex, symbol) {
-  const m = ex.markets && ex.markets[symbol];
-  const real = accountFees[ex.id]?.makers?.[symbol];
-  const base = typeof real === 'number' ? real : (m && typeof m.maker === 'number' ? m.maker : takerFee(ex, symbol));
-  const already = typeof real === 'number' && ex.id === 'gate' && accountFees.gate?.gtDiscount;
+  const r = feeInfo(ex, symbol, 'maker');
+  if (r.promo) return r.fee;                                        // 2.5.0: Gate 0% nos pares de stablecoins da promoção
+  const mk = ex.markets?.[symbol]?.maker;
+  const base = r.source === 'conta' ? r.fee : (typeof mk === 'number' ? mk : takerFee(ex, symbol));
+  const already = r.source === 'conta' && ex.id === 'gate' && accountFees.gate?.gtDiscount;
   return discountOn(ex.id) && !already && base > 0 ? base * FEE_MULT[ex.id] : base;
 }
 // SIMULAÇÃO maker numa ponta: (A) compra com ordem limitada no melhor bid da corretora de compra e vende a mercado,
@@ -298,7 +373,7 @@ function bookOf(id, symbol, fresh = false) {
   const k = id + '|' + symbol, c = bookCache.get(k);
   if (!fresh && c && Date.now() - c.at < 3000) return c.p;
   const t0 = Date.now();
-  const p = client(id).fetchOrderBook(symbol, 20).then(ob => {
+  const p = readRetry(id, () => client(id).fetchOrderBook(symbol, 20)).then(ob => {
     const now = Date.now(); breaker.success(id, now - t0); qstats.lastBookAt[id] = now;
     return { bids: ob.bids.slice(0, 20), asks: ob.asks.slice(0, 20), timestamp: ob.timestamp, fetchedAt: now };
   }, e => { breaker.failure(id, e); throw e; });
@@ -356,17 +431,21 @@ const app = express();
 app.disable('x-powered-by');
 app.use((req, res, next) => { res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'no-referrer'); res.setHeader('X-Frame-Options', 'DENY'); next(); });
 app.use(express.json({ limit: '50kb' }));
-app.use(cors({ origin: ALLOWED_ORIGINS.includes('*') ? true : ALLOWED_ORIGINS }));
+app.use(cors(corsMod.corsDelegate(CORS_CFG)));
 // 2.0.0: a página JET7 (PWA) é servida pelo próprio servidor, no mesmo endereço. /api, /client e /public/* continuam a ser a API.
 const PUBLIC_DIR = path.join(__dirname, 'public');
 // Modo "plano": se não existir a pasta public/ (upload pelo telemóvel sem pastas), serve os mesmos ficheiros a partir da raiz.
 if (!fs.existsSync(PUBLIC_DIR)) {
   const FLAT = { '/': 'index.html', '/index.html': 'index.html', '/manifest.webmanifest': 'manifest.webmanifest', '/sw.js': 'sw.js',
-    '/icons/icon-192.png': 'icon-192.png', '/icons/icon-512.png': 'icon-512.png', '/icons/maskable-512.png': 'maskable-512.png', '/icons/apple-touch-icon.png': 'apple-touch-icon.png' };
+    '/icons/icon-192.png': 'icon-192.png', '/icons/icon-512.png': 'icon-512.png', '/icons/maskable-512.png': 'maskable-512.png', '/icons/apple-touch-icon.png': 'apple-touch-icon.png',
+    '/jet7-ui24.js': 'jet7-ui24.js', '/jet7-ui24.css': 'jet7-ui24.css',   // 2.4.0: UI nova em ficheiros à parte
+    '/jet7-ui25.js': 'jet7-ui25.js', '/jet7-ui25.css': 'jet7-ui25.css',   // 2.5.0: execução por etapas, Autobot 3 modos, emergência
+    '/jet7-ui26.js': 'jet7-ui26.js', '/jet7-ui26.css': 'jet7-ui26.css',   // 2.6.0: livro de ofertas, histórico/análise, dashboard
+    '/jet7-ui27.js': 'jet7-ui27.js', '/jet7-ui27.css': 'jet7-ui27.css' };  // 2.7.0: moeda de referência AOA/USD/EUR, BNA, pares, custos fiat, triangulares, Angola
   app.get(Object.keys(FLAT), (req, res, next) => {
     const f = path.join(__dirname, FLAT[req.path]); if (!fs.existsSync(f)) return next();
     const b = FLAT[req.path];
-    res.setHeader('Cache-Control', (b === 'sw.js' || b === 'index.html' || b.endsWith('.webmanifest')) ? 'no-cache' : 'public, max-age=604800');
+    res.setHeader('Cache-Control', (b === 'sw.js' || b === 'index.html' || b.endsWith('.webmanifest') || b.startsWith('jet7-ui')) ? 'no-cache' : 'public, max-age=604800');
     if (b === 'sw.js') res.setHeader('Service-Worker-Allowed', '/');
     if (b.endsWith('.webmanifest')) res.type('application/manifest+json');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -447,7 +526,7 @@ const adminLimiter = new guard.RateLimiter({ windowMs: 60000, max: core.num(ENV.
 const authFailLimiter = new guard.RateLimiter({ windowMs: 10 * 60000, max: core.num(ENV.AUTH_FAIL_MAX, 10) });
 const publicLimiter = new guard.RateLimiter({ windowMs: 10 * 60000, max: core.num(ENV.RATE_PUBLIC_PAY_PER_10MIN, 10) });
 // rotas de administração (alteram estado, mexem em chaves, pagamentos ou contas): limite mais apertado
-const ADMIN_RE = /^\/api\/(keys|users|payments|licenses|backup|mode|settings|autobot|stop|resume|execute|gate|bitget|demo|alerts\/ack|risk)/;
+const ADMIN_RE = /^\/api\/(keys|users|payments|licenses|backup|mode|settings|autobot|stop|resume|execute|gate|bitget|demo|alerts\/ack|risk|ops|emergency)/;   // 2.5.0: + ops, emergency
 app.use('/api', (req, res, next) => {
   const ip = guard.clientIp(req);
   if (authFailLimiter.count(ip) >= authFailLimiter.max) return res.status(429).json({ ok: false, error: 'Demasiadas tentativas com token inválido. Espere 10 minutos.' });
@@ -465,14 +544,28 @@ const EX_OK = id => typeof id === 'string' && EXCHANGES.includes(id);
 
 // 2.1.0: saúde detalhada — corretoras (chaves, último sucesso, latência, erros, disjuntor), idade das cotações,
 // pares ativos, oportunidades, BD, Autobot (modo e estado) e alertas ativos
+// 2.4.0: origem da taxa — "conta" (lida da API da conta) ou "genérica" (taxa pública do mercado)
+// 2.5.0: origem por par ("conta" / "promo 0%" / "fixa" / "genérica") e resumo por corretora
+function feeSourcesOf(id) {
+  const ex = clients[id] || { id, markets: null }, out = {};
+  const accOk = accountFees[id] && !accountFees[id].error;
+  for (const s of [...new Set(SYMBOLS.concat(FIAT_SYMBOLS))]) {
+    if (ex.markets && !ex.markets[s]) continue;
+    const m = ex.markets && ex.markets[s];
+    out[s] = feesMod.resolveFee({ exchange: id, symbol: s, override: FEE_OVERRIDES[id + '|' + s], account: accOk ? accountFees[id].fees?.[s] : undefined,
+      market: m ? m.taker : undefined, zeroPairs: GATE_ZERO_FEE_PAIRS }).source;
+  }
+  return out;
+}
+const feeSourceOf = id => feesMod.summarizeSources(feeSourcesOf(id));
 function exchangeStatus() {
   const now = Date.now();
   return EXCHANGES.map(id => {
     const b = breaker.snapshot(id), last = qstats.lastBookAt[id];
     return { id, keys: hasKeys(id), ...b, lastQuoteAgeSec: last ? Math.round((now - last) / 1000) : null,
       marketsLoaded: !!clients[id]?.markets, marketError: marketFail[id] ? new Date(marketFail[id]).toISOString() : null,
-      feeSource: accountFees[id]?.error ? 'mercado' : (accountFees[id] ? 'conta' : 'mercado'),
-      status: b.circuit === 'aberto' ? 'indisponivel' : (!last ? 'sem dados' : (now - last > STALE_ALERT_SEC * 1000 ? 'desatualizado' : 'ok')) };
+      feeSource: feeSourceOf(id), ...hSnap(id),
+      status: b.circuit === 'aberto' ? 'indisponivel' : (!last ? 'sem dados' : (now - last > STALE_ALERT_SEC * 1000 ? 'desatualizado' : (degraded(id) ? 'degradada' : 'ok'))) };
   });
 }
 function healthPayload() {
@@ -487,13 +580,16 @@ function healthPayload() {
     memory: { rssMb: memState.rssMb, peakMb: memState.peakMb, cleanups: memState.cleanups, recycles: memState.recycles },
     uptimeSec: Math.round(process.uptime()), bootAt: BOOT_AT,
     minProfitPct: minPct(), maxOrderQuote: MAX_ORDER_QUOTE, filters: F, risk: riskMgr.state(),
-    autobot: { enabled: autobot.enabled, paused: !!autobot.paused, mode: mi.mode, lastScanAt: autoState.lastScanAt, simulated: autoState.simulated, trades: autoState.trades, lastAction: autoState.lastAction },
+    autobot: { enabled: autobot.enabled, paused: !!autobot.paused, mode: mi.mode, mode25: autobot.mode25 || null, lastScanAt: autoState.lastScanAt, simulated: autoState.simulated, trades: autoState.trades, lastAction: autoState.lastAction },
     simulation: { dedupe: simDedupe.stats(), liveDemo: demoStats },
     historySync: { enabled: histSync.enabled && !PG, gist: !!gistId, lastOk: histSync.lastOk, lastError: histSync.lastError },
     storage: STORAGE, db: PG ? db.status() : { enabled: false, fallback: GH_TOKEN ? 'gist' : 'ficheiros locais' },
     dexWatch: DEX_WATCH_ENABLED,
     alerts: alerts.active().slice(0, 20),
-    exchanges: ex, v22: v22Health() };
+    exchanges: ex, v22: v22Health(),
+    v25: { inFlight: exec25.inFlight().length, pendingApprovals: ab25.list().length, emergency: !!STOPPED, recover: V25.recover, execEngineAutobot: EXEC25_AUTOBOT ? 'etapas' : '2.4' },
+    v26: (() => { try { return { market: market26.stats(), readOnly: true, realOrders: false }; } catch (e) { return null; } })(),
+    v27: (() => { try { return v27Health(); } catch (e) { return null; } })() };
 }
 app.get('/api/health', wrap(async (req, res) => { res.json(healthPayload()); }));
 // alertas (depeg, cotações desatualizadas, ligação perdida, BD, limite de perda, servidor parado)
@@ -542,8 +638,9 @@ app.get('/api/fees', wrap(async (req, res) => {
   const out = {};
   for (const id of ids) {
     const ex = client(id); out[id] = { error: accountFees[id]?.error, source: {}, effective: {} };
-    for (const s of SYMBOLS) if (ex.markets && ex.markets[s]) {
-      out[id].source[s] = typeof accountFees[id]?.fees?.[s] === 'number' ? 'conta' : 'mercado';
+    if (accountFees[id]?.partialErrors) out[id].partialErrors = accountFees[id].partialErrors;
+    for (const s of [...new Set(SYMBOLS.concat(FIAT_SYMBOLS))]) if (ex.markets && ex.markets[s]) {
+      { const src = feeInfo(ex, s, 'taker').source; out[id].source[s] = src === 'fixa' ? 'fixa (FEE_OVERRIDES)' : src; }
       out[id].effective[s] = +(takerFee(ex, s) * 100).toFixed(4);
     }
   }
@@ -793,7 +890,7 @@ function seedCapital(ex, coin, usdtPerCoin) {
 }
 function seedAll() { for (const ex of EXCHANGES.filter(hasKeys)) { seedCapital(ex, 'USDT', 1); for (const s of SYMBOLS) { const [b, q] = s.split('/'); if (b !== 'USDT') seedCapital(ex, b, 1); if (q !== 'USDT') seedCapital(ex, q, 1); } } }
 function rebalanceFee(coin, from, to, amount) {
-  if (FIAT_CODES.has(coin)) return amount * FIAT_BANK_FEE_PCT / 100;               // fiat volta por PIX/SEPA (FIAT_BANK_FEE_PCT)
+  if (FIAT_CODES.has(coin)) return fiat27.bankCostFiat({ [coin]: bank27Of(coin) }, coin, amount, 1);   // 2.7.0: fiat volta por PIX/SEPA — custo por moeda (pct + fixo por transferência)
   const a = netCache[from]?.cur, b = netCache[to]?.cur;
   const n = a && b ? commonNets(a, b, coin)[0] : null;
   return n ? n.fee : SIM_REBAL_FEE;                                                   // rede mais barata em comum, senão estimativa
@@ -906,6 +1003,7 @@ async function _executeRoute(input) {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     if (STOPPED) break;
     // RECALCULAR ROTA com livros de ofertas atuais (cotações antigas são descartadas em quote())
+    if (input._op25) exec25.note(input._op25, 1, `a recalcular a rota com livros atuais (tentativa ${attempt}/${MAX_ATTEMPTS})`);
     let q = await quote(buyExchange, sellExchange, symbol, amount, { why });
     last = q;
     if (!q) { await sleep(1500); continue; }
@@ -915,6 +1013,17 @@ async function _executeRoute(input) {
     // PROTEÇÃO ANTI-PERDA: só avança com lucro líquido (VWAP − taxas − slippage − reequilíbrio) acima do mínimo e dentro dos filtros
     if (!q.preview.meetsMin) { await sleep(1500 * attempt); continue; }
     { const b = gateNow(q, attempt); if (b) return b; }
+
+    // 2.5.0: operação com etapas reais (sequencial: compra → confirma → vende ≤ comprado). Simulação ou, só com LIVE desbloqueado, real.
+    if (input._op25 && !input.getEx) {
+      if (!dry) {   // real: reverificação final com livros frescos e Shield outra vez, imediatamente antes das ordens (como no caminho 2.4)
+        const f = await quote(buyExchange, sellExchange, symbol, amount, { fresh: true });
+        if (!f || !f.preview.meetsMin) { last = f || last; await sleep(1500 * attempt); continue; }
+        Object.assign(q, f); { const b = gateNow(q, attempt); if (b) return b; }
+        if (!realOrdersAllowed()) return send(423, { ok: false, status: 'blocked', message: 'LIVE bloqueado' });
+      }
+      return send(200, await runOp25({ input: { ...input, amount: Math.min(amount, q.amount || amount) }, q, attempt, dry, mode, gx, rec, source }));
+    }
 
     if (dry && mode === 'LIVE_DEMO') {
       const t = await runLiveDemo({ symbol, buyExchange, sellExchange, qty: amount, q, source, type: 'taker', rec });
@@ -1339,8 +1448,10 @@ app.get('/api/transfer-jobs', wrap(async (req, res) => res.json({ ok: true, jobs
 const AUTOBOT_FILE = path.join(DATA_DIR, 'autobot.json');
 const GIST_AUTOBOT = 'jet7-autobot.json';
 // 2.1.0: o Autobot arranca LIGADO por omissão (em LIVE-DEMO não envia ordens reais); paused = em pausa sem desligar
+const AUTOBOT_MIN_INTERVAL_SEC = Math.max(core.num(ENV.AUTOBOT_MIN_INTERVAL_SEC, 20), 1);   // 2.5.0: intervalo mínimo do Autobot (testes usam menos)
 const AUTOBOT_DEFAULT = { enabled: String(ENV.AUTOBOT_DEFAULT_ENABLED ?? 'true').toLowerCase() !== 'false', paused: false, useMaker: false, routeTypes: ['simultanea', 'transferencia'], amount: DEFAULT_AMOUNT, minProfitUsdt: 0, intervalSec: 45, cooldownSec: 120, symbols: [], exchanges: [] };
-let autobot = { ...AUTOBOT_DEFAULT, ...readJSON(AUTOBOT_FILE, {}) };
+const AUTOBOT_FILE_AT_BOOT = readJSON(AUTOBOT_FILE, null);   // 2.5.0: havia configuração guardada? (decide o modo inicial)
+let autobot = { ...AUTOBOT_DEFAULT, ...(AUTOBOT_FILE_AT_BOOT || {}) };
 const autoState = { running: false, lastScanAt: null, lastScanMs: null, lastBest: null, lastAction: null, lastError: null, trades: 0, simulated: 0, profitUsdt: 0, startedAt: null };
 const routeCooldown = new Map();
 let lastSharedScan = { at: 0, amount: 0, list: [] }; // última pesquisa do Autobot do dono, reutilizada pelos Autobots dos clientes
@@ -1353,7 +1464,7 @@ function sanitizeAutobot(c) {
   if (typeof c.paused === 'boolean') { o.paused = c.paused; if (!c.paused) o.pausedReason = null; }
   if (c.amount != null) o.amount = Math.min(Math.max(Number(c.amount) || DEFAULT_AMOUNT, 1), MAX_ORDER_QUOTE);
   if (c.minProfitUsdt != null) o.minProfitUsdt = Math.max(Number(c.minProfitUsdt) || 0, 0);
-  if (c.intervalSec != null) o.intervalSec = Math.min(Math.max(Number(c.intervalSec) || 45, 20), 3600);
+  if (c.intervalSec != null) o.intervalSec = Math.min(Math.max(Number(c.intervalSec) || 45, AUTOBOT_MIN_INTERVAL_SEC), 3600);
   if (c.cooldownSec != null) o.cooldownSec = Math.min(Math.max(Number(c.cooldownSec) || 0, 0), 86400);
   if (Array.isArray(c.symbols)) o.symbols = c.symbols.filter(x => SYMBOLS.includes(x));
   if (Array.isArray(c.routeTypes)) o.routeTypes = c.routeTypes.filter(x => ['simultanea', 'transferencia'].includes(x));
@@ -1372,7 +1483,7 @@ async function loadAutobotFromGist() {
   try {
     const g = await gh('/gists/' + await findOrCreateGist());
     const f = g.files[GIST_AUTOBOT];
-    if (f && f.content) { autobot = { ...AUTOBOT_DEFAULT, ...JSON.parse(f.content) }; writeJSON(AUTOBOT_FILE, autobot); if (autobot.stopped) { STOPPED = true; console.log('Botão de emergência continua ATIVO'); } console.log('Autobot carregado do Gist: ' + (autobot.enabled ? 'LIGADO' : 'desligado')); }
+    if (f && f.content) { AB_SAVED.at = true; autobot = { ...AUTOBOT_DEFAULT, ...JSON.parse(f.content) }; writeJSON(AUTOBOT_FILE, autobot); if (autobot.stopped) { STOPPED = true; console.log('Botão de emergência continua ATIVO'); } console.log('Autobot carregado do Gist: ' + (autobot.enabled ? 'LIGADO' : 'desligado')); }
   } catch (e) { console.warn('Gist autobot: ' + e.message); }
 }
 
@@ -1398,28 +1509,8 @@ function routeLearning() {
   learnCache = { at: Date.now(), map };
   return map;
 }
-function stats24h() {
-  const since = new Date(Date.now() - 86400000).toISOString(), st = { since, maker: { tries: 0, fills: 0, profit: 0 }, taker: { sims: 0, executed: 0, profit: 0 }, triangular: { sims: 0, profit: 0 }, transfer: { started: 0 }, held: 0, rebalance: { count: 0, cost: 0 }, ignoredNoKeys: 0, fiat: { sims: 0, profit: 0, byPair: {} }, fiatTransfer: { sims: 0, profit: 0, positive: 0 } };
-  for (const t of histAll()) {
-    if (t.at < since || t.source === 'client') continue;
-    if (t.status === 'held') { st.held++; continue; }
-    if (t.type === 'fiat_transfer_sim') { st.fiatTransfer.sims++; st.fiatTransfer.profit += t.netProfit || 0; if ((t.netProfit || 0) > 0) st.fiatTransfer.positive++; continue; }
-    if (t.type === 'fiat_sim') { st.fiat.sims++; st.fiat.profit += t.netProfit || 0; st.fiat.byPair[t.symbol] = (st.fiat.byPair[t.symbol] || 0) + 1; continue; }
-    if (t.type === 'rebalance') { st.rebalance.count++; st.rebalance.cost += -(t.netProfit || 0); continue; }
-    if ((t.buyExchange && !hasKeys(t.buyExchange)) || (t.sellExchange && !hasKeys(t.sellExchange))) { st.ignoredNoKeys++; continue; }
-    if (t.type === 'maker') { st.maker.tries++; if ((t.filled || 0) > 0) { st.maker.fills++; st.maker.profit += t.netProfit || 0; } }
-    else if (t.type === 'triangular') { if (t.status === 'dry_run' || t.status === 'executed') { st.triangular.sims++; st.triangular.profit += t.netProfit || 0; } }
-    else if (t.type === 'transfer') st.transfer.started++;
-    else if (t.status === 'dry_run') { st.taker.sims++; st.taker.profit += t.netProfit || 0; }
-    else if (t.status === 'executed') { st.taker.executed++; st.taker.profit += t.netProfit || 0; }
-  }
-  for (const k of ['maker', 'taker', 'triangular']) st[k].profit = Math.round(st[k].profit * 10000) / 10000;
-  st.fiat.profit = Math.round(st.fiat.profit * 10000) / 10000;
-  st.fiatTransfer.profit = Math.round(st.fiatTransfer.profit * 10000) / 10000;
-  st.rebalance.cost = Math.round(st.rebalance.cost * 10000) / 10000;
-  st.totalProfit = Math.round((st.maker.profit + st.taker.profit + st.triangular.profit - st.rebalance.cost) * 10000) / 10000;
-  return st;
-}
+// 2.4.0: lógica em jet7-stats24h.js (testada). totalProfit inclui USDT/fiat simultâneo; fiat_transfer_sim fica à parte.
+function stats24h() { return summarize24h(histAll(), { hasKeys }); }
 function learningSummary() {
   return [...routeLearning().entries()].map(([k, r]) => ({ route: k.replace(/\|/g, ' '), tries: r.tries, fills: r.fills, fillRatePct: Math.round(r.fillRate * 1000) / 10, profit: Math.round(r.profit * 10000) / 10000, paused: r.dead, pausedUntil: r.dead ? r.pausedUntil : null }))
     .sort((a, b) => b.fills - a.fills || b.tries - a.tries).slice(0, 15);
@@ -1482,10 +1573,13 @@ async function autobotTick() {
       (o.preview.meetsMin || (autobot.useMaker && o.type !== 'transfer' && o.maker?.realistic && o.maker.netPct >= minPct()) || (o.preview.maxNetProfit > 0 && o.preview.maxAmount <= autobot.amount)) && Math.max(o.netProfit, o.preview.maxNetProfit) >= autobot.minProfitUsdt &&
       (!autobot.symbols.length || autobot.symbols.includes(o.symbol)) &&
       (!autobot.exchanges.length || (autobot.exchanges.includes(o.buyExchange) && autobot.exchanges.includes(o.sellExchange))) &&
-      hasKeys(o.buyExchange) && hasKeys(o.sellExchange) &&
+      hasKeys(o.buyExchange) && hasKeys(o.sellExchange) && !degraded(o.buyExchange) && !degraded(o.sellExchange) &&
       !((routeCooldown.get(o.id) || 0) > now) && !simBlocked(o, now));
     autoState.lastBestTriangle = p2.opportunities[0] ? { id: p2.opportunities[0].id, netPct: p2.opportunities[0].netPct, netProfit: p2.opportunities[0].netProfit } : null;
     autoState.lastBest = data.opportunities[0] ? { id: data.opportunities[0].id, netPct: data.opportunities[0].netPct, netProfit: data.opportunities[0].netProfit, maxNetProfit: data.opportunities[0].preview.maxNetProfit } : null;
+    // 2.5.0: modos do Autobot — monitorização e semiautomático terminam aqui (nunca executam); automático só em simulação e com todos os critérios
+    if (autobotTick25(data, cands)) return;
+    { const ok = autoFilter25(cands); cands.length = 0; cands.push(...ok); }
     // triangulares (mesma corretora): executa a melhor se passar o mínimo e for melhor do que a melhor rota entre corretoras
     const tri = p2.opportunities.find(o => o.meetsMin && o.netProfit >= autobot.minProfitUsdt && !((routeCooldown.get(o.id) || 0) > now) && !simBlocked(o, now) && hasKeys(o.exchange) && (!autobot.exchanges.length || autobot.exchanges.includes(o.exchange)));
     if (tri && (!cands.length || tri.netProfit >= Math.max(cands[0].netProfit, cands[0].preview.maxNetProfit))) {
@@ -1497,7 +1591,7 @@ async function autobotTick() {
       if (b.status === 'executed') { autoState.trades++; autoState.profitUsdt += b.netProfit || 0; }
       return;
     }
-    if (!cands.length) { autoState.lastAction = { at: autoState.lastScanAt, status: 'waiting', message: 'Nenhuma rota acima do mínimo' }; return; }
+    if (!cands.length) { autoState.lastAction = { at: autoState.lastScanAt, status: 'waiting', message: 'Nenhuma rota acima do mínimo e com todos os critérios' }; return; }
     // 1.12.0: ordenar por lucro esperado real (maker × taxa de preenchimento aprendida) e saltar rotas maker mortas
     const learn = routeLearning();
     const isMk = o => autobot.useMaker && o.type !== 'transfer' && o.maker?.realistic && o.maker.netProfit > o.netProfit && o.maker.netPct >= minPct();
@@ -1517,7 +1611,8 @@ async function autobotTick() {
       if (SIM() && modeInfo().mode === 'PAPER' && !useMk && o.type !== 'transfer') { rebal = simReserve({ ...o, amount: o.amount || args.amount }, args.amount); }
       // chave de idempotência: rota + preços do livro + minuto — o mesmo livro nunca gera duas operações
       args.idempotencyKey = 'auto:' + o.id + ':' + Number(o.buyPrice).toPrecision(8) + ':' + Number(o.sellPrice).toPrecision(8) + ':' + Math.floor(Date.now() / 60000);
-      const r = o.type === 'transfer' ? await executeTransfer(args) : useMk ? await executeMaker(args) : await executeRoute(args);
+      const r = o.type === 'transfer' ? await executeTransfer(args) : useMk ? await executeMaker(args)
+        : (EXEC25_AUTOBOT ? await startOp25(args, { source: 'autobot', rawKey: args.idempotencyKey, wait: true }) : await executeRoute(args));   // 2.5.0: com etapas
       const b = r.body || {};
       autoState.lastAction = { at: new Date().toISOString(), route: o.id, status: b.status || (b.ok ? 'ok' : 'error'), netProfit: b.netProfit ?? 0, message: b.message || b.error };
       if (b.status === 'duplicate' || b.status === 'blocked') { autoState.lastAction.message = b.message; break; }
@@ -1603,7 +1698,7 @@ app.post('/api/autobot', wrap(async (req, res) => {
   await saveAutobot(); scheduleAutobot();
   res.json(autobotStatus());
 }));
-function startAutobotLoop() { if (autobot.enabled) { autoState.startedAt = new Date().toISOString(); console.log('Autobot a correr no servidor (24h)'); } scheduleAutobot(); }
+function startAutobotLoop() { if (AUTOBOT_FILE_AT_BOOT) AB_SAVED.at = true; ensureMode25(); if (autobot.enabled) { autoState.startedAt = new Date().toISOString(); console.log('Autobot a correr no servidor (24h)'); } scheduleAutobot(); }
 // modo postgres: o Autobot só arranca depois de a BD ser lida (storageInit, no fim do ficheiro)
 if (!PG) (async () => { await loadAutobotFromGist(); startAutobotLoop(); })();
 
@@ -1627,6 +1722,7 @@ function memCleanup() {
   bookCache.clear();
   for (const [k, v] of routeCooldown) if (v < Date.now()) routeCooldown.delete(k);
   for (const [k, j] of transferJobs) if (j.status !== 'running' && transferJobs.size > 20) transferJobs.delete(k);
+  try { market26.cache.clear(); dash26.invalidate(); } catch (e) {}   // 2.6.0: caches curtas do livro/candles/negociações e do histórico
   if (global.gc) { global.gc(); global.gc(); }
   memState.cleanups++; memState.lastCleanupAt = new Date().toISOString();
 }
@@ -1989,6 +2085,8 @@ app.get('/client/preview', wrap(async (req, res) => {
   res.json({ ok: true, available: true, ...q, dryRun: SIM() || req.feat.forceDry,
     message: `Previsão: investe ${p.invest.toFixed(4)} ${c}, recebe ${p.revenue.toFixed(4)} ${c}, taxas ${p.feesTotal.toFixed(4)} ${c} → lucro líquido ${p.netProfit.toFixed(4)} ${c} (${p.netPct.toFixed(3)}%). ` + (p.meetsMin ? 'Passa o mínimo.' : `Abaixo do mínimo de ${minPct()}% — não executaria.`) });
 }));
+// 2.4.0: a página antiga chamava /client/execute-maker (404). O maker é experimental e só para o dono: resposta clara, sem executar nada.
+app.post('/client/execute-maker', (req, res) => res.status(403).json({ ok: false, status: 'aborted', error: 'O teste maker é experimental e está disponível só para o dono do servidor. Use «Executar» (rota normal).' }));
 app.post('/client/execute', wrap(async (req, res) => {
   if (!needPlan(req, res, 'manual')) return;
   if (opsToday(req.user) >= req.feat.opsPerDay) return res.status(429).json({ ok: false, error: `Limite do plano: ${req.feat.opsPerDay} operações por dia` });
@@ -2078,17 +2176,21 @@ async function quoteFiat(a, b, symbol, usdt) {
   const fa = takerFee(xa, symbol), fb = takerFee(xb, symbol);
   let wfee = 1, net = null;
   try { const [ca, cb] = await Promise.all([networksOf(a), networksOf(b)]); const n = commonNets(ca, cb, 'USDT')[0]; if (n) { wfee = n.fee; net = n.network; } } catch (e) {}
-  const rebalUsdt = wfee / Math.max(SIM_INV_OPS, 1) + usdt * FIAT_BANK_FEE_PCT / 100;
   // 2.1.0: mesma matemática das outras rotas (VWAP, taxas, slippage estimado); reequilíbrio convertido para fiat
   const r0 = core.computeRoute(ba, bb, usdt, { feeBuy: fa, feeSell: fb, slippageBufferPct: F.slippageBufferPct, rebalanceCost: 0 });
   if (!r0) return null;
   const mid = (r0.buy.avg + r0.sell.avg) / 2;
+  // 2.7.0: custo bancário por moeda (pct do valor + fixo por transferência ÷ SIM_INV_OPS), convertido para USDT
+  const ccy = fiat27.fiatOf(symbol), bk = bank27Of(ccy);
+  const bankUsdt = fiat27.bankCostFiat({ [ccy]: bk }, ccy, usdt * mid, SIM_INV_OPS) / mid;
+  const rebalUsdt = wfee / Math.max(SIM_INV_OPS, 1) + bankUsdt;
   const netFiat = r0.net - rebalUsdt * mid, netUsdt = netFiat / mid;
   const netPct = netUsdt / usdt * 100;
   const chk = core.checkFilters({ ...r0, netPct }, F, { quoteAgeMs: ageMs, fiat: true });
   return { type: 'fiat', id: `FIAT:${symbol}:${a}>${b}`, symbol, fiat: symbol.split('/')[1], buyExchange: a, sellExchange: b, amount: usdt,
     buyPrice: r0.buy.avg, sellPrice: r0.sell.avg, buyLimit: r0.buy.worst, sellLimit: r0.sell.worst, grossPct: r0.grossSpreadPct, vwapSpreadPct: r0.vwapSpreadPct, slippagePct: r0.slippagePct, depthQuote: r0.depthQuote,
     fees: { buy: fa, sell: fb }, usdtNetwork: net, usdtWithdrawFee: wfee, rebalanceUsdtPerOp: rebalUsdt, slippageCostUsdt: r0.slippageCost / mid, quoteAgeMs: ageMs,
+    bankFee: { ccy, pct: bk.pct, fixed: bk.fixed, status: bk.status, source: bk.source, costUsdtPerOp: bankUsdt },
     netFiat, netProfit: netUsdt, netPct, meetsMin: chk.ok, rejected: chk.reasons, computedAt: Date.now(), sig: [r0.buy.avg, r0.sell.avg].map(x => x.toFixed(6)).join('|') };
 }
 async function scanFiat(usdt) {
@@ -2118,7 +2220,7 @@ async function fiatTick() {
     const done = new Set();
     for (const o of list) {
       if (done.has(o.symbol) || !o.meetsMin || o.netProfit <= FIAT_MIN_PROFIT_USDT) continue;
-      if (breaker.isOpen(o.buyExchange) || breaker.isOpen(o.sellExchange)) continue;
+      if (breaker.isOpen(o.buyExchange) || breaker.isOpen(o.sellExchange) || degraded(o.buyExchange) || degraded(o.sellExchange)) continue;
       if (simDedupe.blocked(o.id, { buy: o.buyPrice, sell: o.sellPrice }, now)) { done.add(o.symbol); continue; }
       done.add(o.symbol);
       { const g = shieldGate({ id: o.id, type: 'fiat', symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, notional: amt, slippagePct: o.slippagePct, quoteAgeMs: o.quoteAgeMs + (Date.now() - (o.computedAt || Date.now())) }); if (!g.allowed) continue; }   // 2.2.0: Risk Shield
@@ -2151,7 +2253,7 @@ if (FIAT_ENABLED) setInterval(fiatTick, FIAT_SCAN_SEC * 1000);
 app.get('/api/fiat-opportunities', wrap(async (req, res) => {
   const amt = amountQ(req.query.amount, autobot.amount || DEFAULT_AMOUNT);
   const c = Date.now() - fiatCache.at < 30000 && fiatCache.amount === amt ? fiatCache : await scanFiat(amt);
-  res.json({ ok: true, simulation: true, mode: modeInfo().mode, at: c.at ? new Date(c.at).toISOString() : null, p2p: false, minProfitPct: minPct(), bankFeePct: FIAT_BANK_FEE_PCT, inventoryOps: SIM_INV_OPS, support: c.support,
+  res.json({ ok: true, simulation: true, mode: modeInfo().mode, at: c.at ? new Date(c.at).toISOString() : null, p2p: false, minProfitPct: minPct(), bankFeePct: FIAT_BANK_FEE_PCT, bankFees: BANK27, inventoryOps: SIM_INV_OPS, support: c.support,
     opportunities: c.list.slice(0, Number(req.query.limit) || 15).map(({ sig, ...o }) => o) });
 }));
 
@@ -2163,12 +2265,14 @@ const FIAT_TX_NETWORK = String(process.env.FIAT_TX_NETWORK || 'BEP20').toUpperCa
 const FIAT_TX_DELAY_SEC = Math.max(Number(process.env.FIAT_TX_DELAY_SEC ?? 100) || 100, 10);
 const FIAT_TX_SCAN_SEC = Math.max(Number(process.env.FIAT_TX_SCAN_SEC ?? 300) || 300, 60);
 const fiatTx = { pending: new Map(), last: {}, checks: 0, started: 0, finished: 0, errors: 0, lastError: null };
+// 2.7.0: custo bancário da moeda para UMA transferência (no método com transferência o fiat volta em cada operação: fixo não amortizado)
+function bankPctTx27(symbol, usdt, book) { const ask = Number(book && book.asks && book.asks[0] && book.asks[0][0]) || 0; return bankPctEff27(fiat27.fiatOf(symbol), usdt * ask, 1); }
 async function quoteFiatTransfer(a, b, symbol, usdt) {
   const [ba, ca, cb] = await Promise.all([bookOf(a, symbol), networksOf(a), networksOf(b)]);
   const net = fiatXfer.pickNetwork(commonNets(ca, cb, 'USDT'), FIAT_TX_NETWORK);
   if (!net) return null;
   const sb = await bookOf(b, symbol);
-  const r = fiatXfer.calcFiatTransfer({ buyBook: ba, sellBook: sb, usdt, feeBuy: takerFee(client(a), symbol), feeSell: takerFee(client(b), symbol), withdrawFee: net.fee, bankFeePct: FIAT_BANK_FEE_PCT });
+  const r = fiatXfer.calcFiatTransfer({ buyBook: ba, sellBook: sb, usdt, feeBuy: takerFee(client(a), symbol), feeSell: takerFee(client(b), symbol), withdrawFee: net.fee, bankFeePct: bankPctTx27(symbol, usdt, ba) });
   return r ? { ...r, symbol, buyExchange: a, sellExchange: b, network: net.network, buyBook: ba } : null;
 }
 async function fiatTransferTick() {
@@ -2177,7 +2281,7 @@ async function fiatTransferTick() {
   for (const symbol of FIAT_SYMBOLS) {
     if (fiatTx.pending.has(symbol)) continue;
     // candidatos: as 3 melhores rotas do scanner fiat (por spread bruto)
-    const cands = (fiatCache.list || []).filter(o => o.symbol === symbol && !breaker.isOpen(o.buyExchange) && !breaker.isOpen(o.sellExchange)).sort((x, y) => y.grossPct - x.grossPct).slice(0, 3);
+    const cands = (fiatCache.list || []).filter(o => o.symbol === symbol && !breaker.isOpen(o.buyExchange) && !breaker.isOpen(o.sellExchange) && !degraded(o.buyExchange) && !degraded(o.sellExchange)).sort((x, y) => y.grossPct - x.grossPct).slice(0, 3);
     let best = null;
     for (const o of cands) { try { const q = await quoteFiatTransfer(o.buyExchange, o.sellExchange, symbol, usdt); if (q && (!best || q.netPct > best.netPct)) best = q; } catch (e) {} }
     fiatTx.checks++;
@@ -2191,7 +2295,7 @@ async function fiatTransferTick() {
     setTimeout(async () => {
       try {
         const sb = await bookOf(best.sellExchange, symbol);           // livro da CHEGADA
-        const r = fiatXfer.calcFiatTransfer({ buyBook, sellBook: sb, usdt, feeBuy: takerFee(client(best.buyExchange), symbol), feeSell: takerFee(client(best.sellExchange), symbol), withdrawFee: best.withdrawFee, bankFeePct: FIAT_BANK_FEE_PCT });
+        const r = fiatXfer.calcFiatTransfer({ buyBook, sellBook: sb, usdt, feeBuy: takerFee(client(best.buyExchange), symbol), feeSell: takerFee(client(best.sellExchange), symbol), withdrawFee: best.withdrawFee, bankFeePct: bankPctTx27(symbol, usdt, buyBook) });
         if (r) {
           fiatTx.finished++;
           record({ source: 'fiat-transfer-sim', type: 'fiat_transfer_sim', mode: modeInfo().mode, status: 'dry_run', symbol, buyExchange: best.buyExchange, sellExchange: best.sellExchange, amount: usdt,
@@ -2210,7 +2314,7 @@ app.get('/api/fiat-transfer', wrap(async (req, res) => {
   let rows = histAll();
   if (PG && db.state.ready && db.tradesSince) { try { rows = await db.tradesSince(since, ['fiat_sim', 'fiat_transfer_sim'], 20000); } catch (e) {} }
   rows = rows.filter(t => String(t.at) >= since && (t.type === 'fiat_transfer_sim' || t.type === 'fiat_sim')).sort((a, b) => String(b.at).localeCompare(String(a.at)));
-  res.json({ ok: true, simulation: true, realTransfers: false, enabled: FIAT_TX_ENABLED, network: FIAT_TX_NETWORK, delaySec: FIAT_TX_DELAY_SEC, scanSec: FIAT_TX_SCAN_SEC, bankFeePct: FIAT_BANK_FEE_PCT, minProfitPct: minPct(),
+  res.json({ ok: true, simulation: true, realTransfers: false, enabled: FIAT_TX_ENABLED, network: FIAT_TX_NETWORK, delaySec: FIAT_TX_DELAY_SEC, scanSec: FIAT_TX_SCAN_SEC, bankFeePct: FIAT_BANK_FEE_PCT, bankFees: BANK27, minProfitPct: minPct(),
     counters: { checks: fiatTx.checks, started: fiatTx.started, finished: fiatTx.finished, errors: fiatTx.errors, lastError: fiatTx.lastError },
     pending: [...fiatTx.pending.values()].map(j => ({ symbol: j.symbol, startedAt: new Date(j.startedAt).toISOString(), predictedNetPct: j.predicted.netPct, route: j.predicted.buyExchange + '→' + j.predicted.sellExchange })),
     lastCandidate: fiatTx.last, compare24h: fiatXfer.compareMethods(rows, since),
@@ -2263,11 +2367,12 @@ async function storageInit() {
       pay = { orders: [...pay.orders.filter(o => !oIds.has(o.id)), ...d.pay.orders].slice(0, 2000), licenses: [...pay.licenses.filter(l => !lKeys.has(l.key)), ...d.pay.licenses] };
       const uIds = new Set(d.users.map(u => u.id));
       users = [...d.users, ...users.filter(u => !uIds.has(u.id))];
-      if (d.settings.autobot) autobot = { ...AUTOBOT_DEFAULT, ...d.settings.autobot };
+      if (d.settings.autobot) { AB_SAVED.at = true; autobot = { ...AUTOBOT_DEFAULT, ...d.settings.autobot }; }
       if (autobot.stopped || d.settings.stopped?.stopped) { STOPPED = true; console.log('Botão de emergência continua ATIVO'); }
       if (d.settings.sim_inventory && typeof d.settings.sim_inventory === 'object') simInv = d.settings.sim_inventory;
       // 2.1.0: modo/filtros/risco, capital virtual LIVE-DEMO e deteção de paragem do servidor
       if (d.settings.runtime && typeof d.settings.runtime === 'object') applyRuntime(d.settings.runtime);
+      try { if (Array.isArray(d.settings.spot_sims_26) && market26) market26.setSims(d.settings.spot_sims_26); } catch (e) {}   // 2.6.0: simulações manuais do painel spot
       if (d.settings.live_demo && d.settings.live_demo.ledger) { ledger = new risk.VirtualLedger(d.settings.live_demo.ledger); if (d.settings.live_demo.stats) demoStats = { ...demoStats, ...d.settings.live_demo.stats }; }
       checkDowntime(d.settings.heartbeat && d.settings.heartbeat.at);
       seedAll();
@@ -2445,6 +2550,7 @@ const queueReady = (async () => {
   if (!PG) V22.migrations = { version: 'ficheiro local', file: 'data/jet7-queue.json', at: nowIso() };
   await reconcileQueue(qLocal, 'arranque');
   await loadV22History();
+  if (!PG) await v25Init();   // 2.5.0: operações interrompidas + aprovações/atividade (ficheiro local)
 })().catch(e => { V22.migrationsError = guard.redact(e.message); jlog.error('v22_init', { error: e.message }); });
 
 async function v22OnPg(settings) {
@@ -2459,6 +2565,7 @@ async function v22OnPg(settings) {
     jlog.info('migrations', { version: V22.migrations.version, statements: V22.migrations.statements, queue: V22.pgQueueInit });
     await reconcileQueue(qPg, 'arranque');
     await loadV22History();
+    await v25Init();   // 2.5.0: operações interrompidas + aprovações/atividade (Postgres)
   } catch (e) { V22.migrationsError = guard.redact(e.message).slice(0, 200); jlog.error('migrations', { error: e.message }); }
   try { if (settings && settings.shield) applyShieldSaved(settings.shield); } catch (e) {}
 }
@@ -2487,6 +2594,7 @@ async function v22Cleanup() {
     const r = {};
     if (pgExtras) r.postgres = await pgExtras.cleanup(RETENTION);
     r.local = await localStore.cleanup(RETENTION);
+    try { r.v25 = await histStore().cleanup25({ opsDays: core.num(ENV.EXEC_OPS_KEEP_DAYS, 30), eventsDays: core.num(ENV.AUTOBOT_EVENTS_KEEP_DAYS, 7) }); } catch (e) {}   // 2.5.0
     V22.lastCleanup = { at: nowIso(), ...r }; V22.cleanupError = null;
   } catch (e) { V22.cleanupError = guard.redact(e.message).slice(0, 160); }
   return V22.lastCleanup;
@@ -2855,7 +2963,8 @@ app.get('/api/executive', wrap(async (req, res) => {
     capital,
     profit: { realized: V(realized, 'REAL', mi.realOrders || realT.length ? 'ordens reais preenchidas hoje' : 'nenhuma ordem real hoje (DRY_RUN/LIVE-DEMO)'),
       estimated: { ...V(estimated, 'SIMULADO', 'ESTIMADO: lucro previsto antes de executar (hoje) — não é realizado'), kind: 'ESTIMADO' },
-      simulated: V(simulated, 'SIMULADO', 'P&L das execuções simuladas de hoje (LIVE-DEMO / PAPEL)'), last24hSimulated: V(st.totalProfit, 'SIMULADO', 'últimas 24 h (histórico)') },
+      simulated: V(simulated, 'SIMULADO', 'P&L das execuções simuladas de hoje (LIVE-DEMO / PAPEL)'), last24hSimulated: { ...V(st.totalProfit, 'SIMULADO', 'últimas 24 h: rotas simultâneas (stablecoins CEX + USDT/fiat), sem a simulação com transferência'), breakdown: { cex: st.cexProfit, fiat: st.fiat.profit, fiatSims: st.fiat.sims } },
+      last24hFiatTransferSimulated: { ...V(st.fiatTransfer.profit, 'SIMULADO', 'últimas 24 h: USDT/fiat COM transferência (outro método, só simulação; não entra no total)'), sims: st.fiatTransfer.sims, method: 'fiat_transfer_sim' } },
     dailyReturnPct: dailyRet,
     opportunities: sc ? { total: V(sc.total, 'SIMULADO', 'ESTIMADO pelo Scanner'), executable: V(sc.executable, 'SIMULADO', 'passam todas as validações (ESTIMADO)'), at: sc.at, kind: 'ESTIMADO' } : { total: V(null), executable: V(null) },
     completed: { real: V(realT.filter(e => ['executed', 'executada'].includes(e.status)).length, 'REAL', 'hoje'), simulated: V(simT.filter(e => e.status === 'dry_run').length, 'SIMULADO', 'hoje') },
@@ -2877,6 +2986,508 @@ function v22Health() {
     shield: { killSwitch: STOPPED, orphans: shieldOwn.orphans.length, consecutiveLosses: shieldOwn.consecutiveLosses } };
 }
 if (ws.config.enabled) jlog.info('ws', { msg: 'WebSocket ligado', exchanges: ws.config.exchanges, maxSymbols: ws.config.maxSymbols });
+// =========================================== 2.4.0 ===========================================
+// "Melhor rota agora" + oportunidades com risco e filtros (jet7-opps24.js / jet7-risklevel.js). Só leitura dos caches do scanner.
+const o24 = { cex: { at: 0, list: [], pending: null }, fiatPending: null };
+async function o24Cex(amount) {
+  if (Date.now() - o24.cex.at < 10000 || memHigh()) return o24.cex;
+  if (!o24.cex.pending) o24.cex.pending = scanOpps(amount, true).then(d => { o24.cex = { at: Date.now(), list: d.opportunities || [], pending: null }; return o24.cex; }).catch(() => { o24.cex.pending = null; return o24.cex; });
+  return o24.cex.pending;
+}
+async function o24Fiat(amount) {
+  if (!FIAT_ENABLED) return { at: 0, list: [] };
+  if ((Date.now() - fiatCache.at < 30000 && fiatCache.amount === amount) || memHigh() || fiatBusy) return fiatCache;
+  if (!o24.fiatPending) o24.fiatPending = scanFiat(amount).catch(() => fiatCache).finally(() => { o24.fiatPending = null; });
+  return o24.fiatPending;
+}
+// saldo disponível para a rota: em REAL os saldos livres lidos das corretoras; em simulação o capital virtual LIVE-DEMO
+// (corretora com chaves ainda não semeada = capital virtual inicial; moeda fiat por semear = desconhecido → nunca executável)
+function o24Balance(ex, coin) {
+  if (realOrdersAllowed()) { const r = capCache.real && capCache.real[ex]; if (!capCache.at || !r) return null; return Number(r[coin]?.free || 0); }
+  if (ledger.seeded[ex + '|' + coin] != null) return ledger.get(ex, coin);
+  if (!hasKeys(ex)) return 0;
+  const ov = DEMO_CAPITAL[ex + '|' + coin]; if (ov != null) return ov;
+  return FIAT_CODES.has(coin) ? null : DEMO_CAPITAL_USDT;
+}
+opps24.register(app, {
+  wrap,
+  collect: async () => {
+    const amount = autobot.amount || DEFAULT_AMOUNT;
+    const [c, f] = await Promise.all([o24Cex(amount), o24Fiat(amount)]);
+    // 2.7.0: + ciclos triangulares já calculados pelo motor (nunca executáveis a partir da tabela)
+    let tri = []; try { tri = TRI27_ON ? tri27.state.cycles.filter(x => x.ok).slice(0, 30).map(x => ({ ...x, scannedAt: tri27.state.at })) : []; } catch (e) { tri = []; }
+    return { cex: c.list, fiat: (f.list || []).slice(0, 40), fiatTx: FIAT_TX_ENABLED ? fiatTx.last : {}, tri, at: new Date(Math.max(c.at || 0, f.at || 0) || Date.now()).toISOString() };
+  },
+  context: () => {
+    const F = filters(), mi = modeInfo();
+    return { simulated: !mi.realOrders, mode: mi.mode, transferSec: FIAT_TX_DELAY_SEC, latency: id => breaker.snapshot(id).latencyMs,
+      assessCtx: { minNetPct: F.minNetPct, minProfitUsdt: Math.max(0, autobot.minProfitUsdt || 0), maxQuoteAgeMs: F.maxQuoteAgeMs, minDepthQuote: F.minDepthQuote, maxSlippagePct: F.maxSlippagePct,
+        killSwitch: !!STOPPED, balance: o24Balance,
+        health: id => ({ status: breaker.isOpen(id) ? 'indisponivel' : degraded(id) ? 'degradada' : 'ok', recentFailures: exHealth.recentFailures(id) }) } };
+  }
+});
+app.get('/api/exchange-health', wrap(async (req, res) => res.json({ ok: true, config: { ...exHealth.config(), retry: READ_RETRY, breakerThreshold: breaker.threshold, breakerCooldownSec: Math.round(breaker.cooldownMs / 1000) },
+  gateZeroFee: { pairs: [...GATE_ZERO_FEE_PAIRS], since: feesMod.GATE_ZERO_FEE_SINCE, source: feesMod.GATE_ZERO_FEE_SOURCE },
+  exchanges: EXCHANGES.map(id => ({ id, circuit: breaker.state(id), ...hSnap(id), feeSource: feeSourceOf(id), feeSources: feeSourcesOf(id) })) })));
+// =========================================== fim 2.4.0 ===========================================
+// =========================================== 2.5.0 ===========================================
+// Execução com etapas reais (jet7-exec25.js + jet7-exec25-adapters.js), janela de confirmação, Autobot com 3 modos
+// (jet7-autobot25.js, por cima do Autobot existente) e botão de emergência persistente (reutiliza STOPPED + Risk Shield).
+// Regra: nada aqui desbloqueia ordens reais. O adaptador real só é construído dentro de _executeRoute quando
+// realOrdersAllowed() é true (DRY_RUN=false + LIVE_ARMED=true + modo LIVE) — com DRY_RUN=true nunca acontece.
+const EXEC25_AUTOBOT = core.bool(ENV.EXEC25_AUTOBOT, true);   // Autobot automático executa pelo motor de etapas (false = caminho 2.4)
+const execStore = {                                           // BD (pgExtras) quando existe, senão ficheiro local — mesma BD, nunca uma 2.ª
+  insertExecOp: op => histStore().insertExecOp(op), updateExecOp: op => histStore().updateExecOp(op), getExecOp: id => histStore().getExecOp(id),
+  getExecOpByKey: k => histStore().getExecOpByKey(k), listExecOps: o => histStore().listExecOps(o),
+  putApproval: a => histStore().putApproval(a), listApprovals: o => histStore().listApprovals(o), addAutobotEvent: e => histStore().addAutobotEvent(e), listAutobotEvents: o => histStore().listAutobotEvents(o)
+};
+const exec25 = exec25Mod.createOpManager({
+  store: execStore, log: { warn: m => jlog.warn('exec25', { msg: m }) }, maxMem: core.num(ENV.EXEC_MEM_OPS, 50),
+  timeouts: { stepMs: core.num(ENV.EXEC_STEP_TIMEOUT_SEC, 20) * 1000, confirmMs: core.num(ENV.EXEC_CONFIRM_TIMEOUT_SEC, 15) * 1000, pollMs: core.num(ENV.EXEC_CONFIRM_POLL_MS, 1000) },
+  emergency: () => !!STOPPED,
+  // idempotência também contra a fila existente (jet7_sim_queue / ficheiro): a mesma chave não executa duas vezes
+  externalKeyExists: async key => { await queueReady; const a = await activeQ().store.getOpByKey(key).catch(() => null); if (a) return true; if (qPg) return !!(await localStore.getOpByKey(key).catch(() => null)); return false; }
+});
+const ab25 = autobot25Mod.createAutobot25({ store: execStore, log: { warn: m => jlog.warn('autobot25', { msg: m }) } });
+const V25 = { recover: null, loadedAt: null };
+async function v25Init() {
+  try { V25.recover = await exec25.recover(); await ab25.load(); V25.loadedAt = nowIso(); if (V25.recover.simInterrupted || V25.recover.realFlagged) jlog.warn('exec25_recover', V25.recover); }
+  catch (e) { V25.recoverError = guard.redact(e.message).slice(0, 160); }
+}
+
+// ---------- adaptador e execução de uma operação 2.5 (chamado de dentro de _executeRoute, depois de todas as proteções) ----------
+async function runOp25({ input, q, attempt, dry, mode, gx, rec, source }) {
+  const opId = input._op25, { symbol, buyExchange, sellExchange } = q, [base, quoteCur] = symbol.split('/');
+  let adapter;
+  if (dry) {
+    const live = mode === 'LIVE_DEMO' || mode === 'DEMO';
+    if (live) { const mid = (q.buyPrice + q.sellPrice) / 2; seedCapital(buyExchange, quoteCur, quoteCur === 'USDT' ? 1 : 1 / mid); seedCapital(sellExchange, quoteCur, quoteCur === 'USDT' ? 1 : 1 / mid); seedCapital(buyExchange, base, base === 'USDT' ? 1 : mid); seedCapital(sellExchange, base, base === 'USDT' ? 1 : mid); }
+    const minQty = Math.max(0, ...[buyExchange, sellExchange].map(ex => { try { return Number(client(ex).markets?.[symbol]?.limits?.amount?.min) || 0; } catch (e) { return 0; } }));
+    adapter = execAdapters.createSimAdapter({ symbol, buyExchange, sellExchange, buyLimit: q.buyLimit, sellLimit: q.sellLimit, feeBuy: q.fees.buy, feeSell: q.fees.sell,
+      ledger: live ? ledger : null, fetchBook: ex => bookOf(ex, symbol, true), simulateIoc: core.simulateIoc, rebalanceFee,
+      amountPrec: (ex, v) => client(ex).amountToPrecision(symbol, v), minQty, onReconciled: () => saveLedger() });
+  } else {
+    // defesa extra: só chega aqui com realOrdersAllowed() (DRY_RUN=false + LIVE_ARMED=true + modo LIVE); o adaptador volta a verificar antes de cada ordem
+    adapter = execAdapters.createRealAdapter({ realAllowed: () => realOrdersAllowed() && !input.getEx, bx: gx(buyExchange), sx: gx(sellExchange), symbol, buyExchange, sellExchange,
+      buyLimit: q.buyLimit, sellLimit: q.sellLimit, feeBuy: q.fees.buy, feeSell: q.fees.sell,
+      clientOrderId: leg => (input._qctx ? input._qctx.clientOrderId(leg) : null), recordOrder: ref => (input._qctx ? input._qctx.recordOrder(ref) : null) });
+  }
+  const op = await exec25.run(opId, adapter, { qty: Number(input.amount), startDetail: `rota validada (tentativa ${attempt}/${MAX_ATTEMPTS}): líquido previsto ${q.netProfit.toFixed(4)} ${quoteCur} (${q.netPct.toFixed(3)}%), cotação com ${Math.round(q.quoteAgeMs)} ms, Risk Shield ok` });
+  const r = op.result || {}, filledBuy = Number(r.filledBuy) || 0, filledSell = Number(r.filledSell) || 0;
+  const status = op.state === 'concluida' ? (dry ? 'dry_run' : 'executed') : op.state === 'parcial' ? (dry ? 'dry_run' : 'partial') : (r.reason === 'nao_preenchida' ? 'not_filled' : 'aborted');
+  const pnl = Number(r.netProfit) || 0, inv = Number(r.invest) || filledBuy * (Number(r.buyAvg) || q.buyPrice);
+  if (dry && (mode === 'LIVE_DEMO' || mode === 'DEMO')) {
+    if (op.state === 'concluida') demoStats.trades++; else if (op.state === 'parcial') demoStats.partial++; else if (status === 'not_filled') demoStats.notFilled++; else demoStats.aborted++;
+    demoStats.pnl += pnl; if (r.rebalanceCost) { demoStats.rebalanceCost += Number(r.rebalanceCost) || 0; demoStats.rebalances += (r.movements || []).length; } saveLedger();
+  }
+  if (!dry) {
+    shieldRecordReal(r.realized ? pnl : NaN, { id: input.idempotencyKey || rid0(), type: 'cex', symbol, legs: [{ exchange: buyExchange, side: 'buy', symbol, qty: Number(input.amount), filled: filledBuy }, { exchange: sellExchange, side: 'sell', symbol, qty: Number(input.amount), filled: filledSell }] });
+    if (filledBuy - filledSell > filledBuy * 0.01 && filledBuy > 0) { alerts.raise('critico', 'exec25_held', `Posição mantida após venda parcial (${(filledBuy - filledSell).toFixed(6)} ${base}) — bot parado até verificar`); setStopped(true, 'posição mantida após venda parcial (2.5)'); }
+  }
+  const t = { type: 'taker', mode: dry ? mode : 'LIVE', status, simFill: op.state, legs: 'sequencial', symbol, buyExchange, sellExchange, amount: Number(input.amount), filledBuy, filledSell,
+    buyAvg: r.buyAvg ?? null, sellAvg: r.sellAvg ?? null, netProfit: +pnl.toFixed(6), netPct: inv > 0 ? +(pnl / inv * 100).toFixed(4) : 0, expectedNetProfit: +Number(q.netProfit || 0).toFixed(6),
+    grossPct: q.grossPct != null ? +Number(q.grossPct).toFixed(4) : null, rebalanceCost: r.rebalanceCost != null ? +Number(r.rebalanceCost).toFixed(6) : 0, held: r.held || 0, opId25: op.id,
+    netProfitLabel: dry ? 'SIMULADO' : (r.realized ? 'REALIZADO' : 'ESTIMADO'),
+    steps: op.steps.map(s => `${s.n}. ${s.label}: ${exec25Mod.STEP_STATE_LABEL[s.state] || s.state}${s.detail ? ' — ' + s.detail : ''}`),
+    message: `${dry ? 'SIMULADO (' + mode + ', nenhuma ordem real)' : 'REAL'}: operação ${op.state}${op.state === 'parcial' ? ` (comprado ${filledBuy.toFixed(6)}, vendido ${filledSell.toFixed(6)})` : ''} · líquido ${pnl.toFixed(4)} ${quoteCur}` };
+  if (status !== 'aborted' || (r.movements || []).length || filledBuy > 0) rec({ source, ...t });
+  return { ok: true, ...t, opId: op.id, opState: op.state, attempts: attempt, preview: q.preview, orders: [] };
+}
+
+// ---------- arranque de uma operação: devolve logo { opId } e corre em segundo plano ----------
+function routeInputOk(b) {
+  if (!EX_OK(b.buyExchange) || !EX_OK(b.sellExchange) || b.buyExchange === b.sellExchange) return 'Corretoras inválidas';
+  if (!SYMBOLS.includes(b.symbol)) return 'Par não permitido';
+  const a = Number(b.amount); if (!(a > 0) || a > 1e7) return 'Quantidade inválida';
+  return null;
+}
+async function startOp25(body, { source = 'manual', rawKey = null, wait = false, approvalId = null } = {}) {
+  const bad = routeInputOk(body); if (bad) return { code: 400, body: { ok: false, error: bad } };
+  if (STOPPED) return { code: 423, body: { ok: false, status: 'blocked', reason: 'emergency', message: 'Paragem de emergência ativa — nenhuma operação nova' } };
+  const route = { symbol: body.symbol, buyExchange: body.buyExchange, sellExchange: body.sellExchange, amount: Number(body.amount) };
+  const key = rawKey ? String(rawKey).slice(0, 180) : exec25Mod.derivedKey(route);
+  const c = await exec25.create({ key, route, simulated: SIM(), mode: modeInfo().mode, source });
+  if (c.duplicate) return { code: 409, body: { ok: false, status: 'duplicate', message: 'Operação repetida (mesma chave de operação) — ignorada', opId: c.op && c.op.id, op: c.op } };
+  const id = c.op.id;
+  const go = (async () => {
+    let r;
+    try { r = await executeRoute({ ...route, idempotencyKey: key, source, _op25: id }); }
+    catch (e) { r = { code: 500, body: { ok: false, error: guard.redact(e.message) } }; }
+    const op = await exec25.get(id);
+    if (op && !op.terminal) exec25.abort(id, String((r.body && (r.body.message || r.body.error)) || 'não executada').slice(0, 240), { result: { reason: r.body && (r.body.reason || r.body.status) || null } });
+    const fin = await exec25.get(id);
+    if (approvalId) ab25.attachOp(approvalId, id, fin && fin.state);
+    if (source !== 'manual') ab25.event('execucao', `${source}: ${route.symbol} ${route.buyExchange}→${route.sellExchange} · ${fin ? fin.state : '?'} · líquido ${fin && fin.result ? Number(fin.result.netProfit || 0).toFixed(4) : '0'} USDT${SIM() ? ' (SIMULADO)' : ''}`, { opId: id });
+    return { r, op: fin };
+  })();
+  if (wait) { const { r, op } = await go; return { code: r.code, body: { ...r.body, opId: id, op } }; }
+  go.catch(() => {});
+  return { code: 202, body: { ok: true, opId: id, op: c.op, simulated: SIM(), label: SIM() ? 'SIMULADO' : 'REAL', poll: `/api/ops/${id}`, stream: `/api/ops/${id}/stream` } };
+}
+
+// ---------- janela de confirmação: tudo o que se vai fazer, antes de executar ----------
+function maxUsable25(buyExchange, sellExchange, symbol, price) {
+  const [base, quoteCur] = symbol.split('/'), F = filters(), rs = riskMgr.state(), lim = [];
+  lim.push({ id: 'max_por_operacao', label: 'Máximo por operação', value: Math.min(MAX_ORDER_QUOTE, F.maxPerTrade) });
+  const capQ = o24Balance(buyExchange, quoteCur), capB = o24Balance(sellExchange, base);
+  if (capQ != null) lim.push({ id: 'saldo_compra', label: `${SIM() ? 'Capital virtual' : 'Saldo'} ${quoteCur} na ${buyExchange}`, value: capQ });
+  if (capB != null) lim.push({ id: 'saldo_venda', label: `${SIM() ? 'Capital virtual' : 'Saldo'} ${base} na ${sellExchange} (× preço)`, value: capB * (price || 1) });
+  if (rs.maxExposurePerExchange > 0) for (const ex of [buyExchange, sellExchange]) lim.push({ id: 'exposicao_' + ex, label: `Exposição livre na ${ex} (limite ${rs.maxExposurePerExchange})`, value: Math.max(0, rs.maxExposurePerExchange - riskMgr.exposure(ex)) });
+  const lossLeft = rs.dailyLossLimit > 0 ? Math.max(0, rs.dailyLossLimit + Math.min(0, rs.pnlToday)) : null;
+  const valid = lim.filter(x => Number.isFinite(x.value));
+  const max = lossLeft === 0 ? 0 : Math.max(0, Math.min(...valid.map(x => x.value)));
+  return { maxInvest: +max.toFixed(6), limits: valid.map(x => ({ ...x, value: +Number(x.value).toFixed(6) })), lossLeftUsdt: lossLeft, bindingLimit: (valid.slice().sort((a, b) => a.value - b.value)[0] || {}).id || null };
+}
+app.get('/api/exec/confirm', wrap(async (req, res) => {
+  const p = { buyExchange: String(req.query.buy || req.query.buyExchange || ''), sellExchange: String(req.query.sell || req.query.sellExchange || ''), symbol: String(req.query.symbol || ''), amount: Number(req.query.amount) || DEFAULT_AMOUNT };
+  const bad = routeInputOk(p); if (bad) return res.status(400).json({ ok: false, error: bad });
+  let q = await quote(p.buyExchange, p.sellExchange, p.symbol, p.amount);
+  if (!q) return res.json({ ok: true, available: false, message: 'Livro sem profundidade suficiente ou cotação desatualizada — não executaria' });
+  const lim = maxUsable25(p.buyExchange, p.sellExchange, p.symbol, q.buyPrice);
+  const useMax = req.query.useMax === '1' || req.query.useMax === 'true';
+  if (useMax && lim.maxInvest > 0) { const amt = lim.maxInvest / Math.max(q.buyLimit * (1 + q.fees.buy) * 1.002, 1e-12); const q2 = await quote(p.buyExchange, p.sellExchange, p.symbol, amt); if (q2) { q = q2; p.amount = amt; } }
+  const mi = modeInfo(), F = filters();
+  const r = opps24.fromCex({ ...q, id: `${q.symbol}:${q.buyExchange}>${q.sellExchange}` }, Date.now());
+  const risk25 = riskLevel.assessRoute(r, { minNetPct: F.minNetPct, minProfitUsdt: Math.max(0, autobot.minProfitUsdt || 0), maxQuoteAgeMs: F.maxQuoteAgeMs, minDepthQuote: F.minDepthQuote, maxSlippagePct: F.maxSlippagePct,
+    killSwitch: !!STOPPED, balance: o24Balance, health: id => ({ status: breaker.isOpen(id) ? 'indisponivel' : degraded(id) ? 'degradada' : 'ok', recentFailures: exHealth.recentFailures(id) }) });
+  const [base, quoteCur] = p.symbol.split('/'), pv = q.preview;
+  res.json({ ok: true, available: true, label: mi.realOrders ? 'REAL' : 'SIMULADO', mode: mi.mode, realOrders: mi.realOrders, emergency: !!STOPPED,
+    capital: +pv.invest.toFixed(6), capitalCcy: quoteCur, origin: p.buyExchange, destination: p.sellExchange, asset: base, symbol: p.symbol, quantity: +Number(q.amount).toFixed(8),
+    buyPriceEst: q.buyPrice, sellPriceEst: q.sellPrice, buyLimit: q.buyLimit, sellLimit: q.sellLimit, fees: { total: +pv.feesTotal.toFixed(6), buyRate: q.fees.buy, sellRate: q.fees.sell, slippageCost: +Number(pv.slippageCost || 0).toFixed(6), rebalanceCost: +Number(pv.rebalanceCost || 0).toFixed(6) },
+    netExpected: +pv.netProfit.toFixed(6), netPct: +pv.netPct.toFixed(4), grossPct: q.grossPct, meetsMin: pv.meetsMin, minNetPct: F.minNetPct, rejected: pv.rejected,
+    risks: { level: risk25.level, score: risk25.score, executable: risk25.executable, reason: risk25.reason, factors: risk25.factors },
+    useMax: { requested: useMax, ...lim, note: 'limitado pelo máximo por operação, saldo/capital virtual por corretora, exposição livre e perda diária restante (limites do utilizador, não alterados)' },
+    quoteAgeMs: q.quoteAgeMs, steps: exec25Mod.STEPS.map(s => s.label), legs: 'sequencial: compra → confirma → vende no máximo o que foi comprado',
+    warning: 'O spread pode mudar até ao envio: o servidor recalcula com livros frescos e só executa se continuar acima do mínimo.' });
+}));
+
+// ---------- operações: POST devolve o id logo; GET para polling leve; SSE para tempo real ----------
+const startHandler = wrap(async (req, res) => {
+  const b = req.body || {};
+  let amount = Number(b.amount);
+  if (b.useMax === true) {
+    const bad = routeInputOk({ ...b, amount: 1 }); if (bad) return res.status(400).json({ ok: false, error: bad });
+    const q0 = await quote(b.buyExchange, b.sellExchange, b.symbol, Number(b.amount) || DEFAULT_AMOUNT);
+    if (!q0) return res.status(409).json({ ok: false, status: 'held', message: 'Sem cotação fresca para calcular o saldo máximo — nada executado' });
+    const lim = maxUsable25(b.buyExchange, b.sellExchange, b.symbol, q0.buyPrice);
+    if (!(lim.maxInvest > 0)) return res.status(409).json({ ok: false, status: 'blocked', message: 'Saldo máximo utilizável é 0 (limites do utilizador)', limits: lim });
+    amount = lim.maxInvest / Math.max(q0.buyLimit * (1 + q0.fees.buy) * 1.002, 1e-12);
+  }
+  const ik = String(req.headers['idempotency-key'] || b.idempotencyKey || '').slice(0, 120);
+  const r = await startOp25({ buyExchange: b.buyExchange, sellExchange: b.sellExchange, symbol: b.symbol, amount }, { source: 'manual', rawKey: ik ? 'op25:' + ik : null, wait: b.wait === true });
+  res.status(r.code).json(r.body);
+});
+app.post('/api/ops', startHandler);
+app.get('/api/ops', wrap(async (req, res) => res.json({ ok: true, inFlight: exec25.inFlight(), ops: await exec25.list({ limit: Math.min(Math.max(Number(req.query.limit) || 20, 1), 100) }), steps: exec25Mod.STEPS })));
+app.get('/api/ops/:id', wrap(async (req, res) => { const op = await exec25.get(String(req.params.id).slice(0, 60)); if (!op) return res.status(404).json({ ok: false, error: 'Operação não encontrada' }); res.json({ ok: true, op }); }));
+app.post('/api/ops/:id/cancel', wrap(async (req, res) => { const r = exec25.requestCancel(String(req.params.id).slice(0, 60)); res.status(r.ok ? 200 : 409).json({ ok: r.ok, op: r.op, message: r.ok ? 'Pedido de cancelamento registado: antes da compra cancela; depois da compra termina com segurança (vende só o comprado)' : 'Operação inexistente ou já terminada' }); }));
+app.get('/api/ops/:id/stream', wrap(async (req, res) => {
+  const id = String(req.params.id).slice(0, 60), op = await exec25.get(id);
+  if (!op) return res.status(404).json({ ok: false, error: 'Operação não encontrada' });
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  const send = o => { res.write(`event: op\ndata: ${JSON.stringify(o)}\n\n`); if (o.terminal) { stop(); res.end(); } };
+  const ping = setInterval(() => res.write(': ping\n\n'), 15000); if (ping.unref) ping.unref();
+  const unsub = exec25.subscribe(id, send), kill = setTimeout(() => { stop(); res.end(); }, 5 * 60000);
+  function stop() { clearInterval(ping); clearTimeout(kill); unsub(); }
+  req.on('close', stop);
+  send(op);
+}));
+
+// ---------- botão de emergência (fixo no topo da página) ----------
+function emergencyState() {
+  const ks = shieldOwn.killSwitch || {};
+  return { ok: true, active: !!STOPPED, since: STOPPED ? (ks.at || null) : null, reason: STOPPED ? (ks.reason || 'botão de emergência') : null, persisted: STORAGE === 'postgres' ? 'base de dados (settings shield/stopped) + ficheiro' : 'ficheiro local (shield.json + autobot.json)' + (GH_TOKEN ? ' + Gist' : ''),
+    inFlight: exec25.inFlight().map(o => ({ id: o.id, route: o.route, state: o.state, step: (o.steps.find(s => s.state === 'em_curso') || {}).label || null, simulated: o.simulated })),
+    pendingApprovals: ab25.list().length, autobot: { enabled: autobot.enabled, paused: !!autobot.paused, pausedReason: autobot.pausedReason || null, mode25: autobot.mode25 || null },
+    rule: 'Ativa: nenhuma operação nova; as que já enviaram a compra terminam com segurança (vendem no máximo o comprado) ou cancelam. Persiste após reinício.' };
+}
+app.get('/api/emergency', wrap(async (req, res) => res.json(emergencyState())));
+app.post('/api/emergency', wrap(async (req, res) => {
+  const a = String(req.body?.action || '').toLowerCase(), reason = String(req.body?.reason || 'botão de emergência (painel)').slice(0, 120);
+  if (['ativar', 'engage', 'on'].includes(a)) {
+    setStopped(true, reason); ab25.cancelAll('paragem de emergência');
+    alerts.raise('critico', 'emergency', 'Paragem de emergência ativa — nenhuma operação nova até retomar: ' + reason);
+    ab25.event('emergencia', 'Emergência ATIVADA: ' + reason); jlog.warn('emergency', { action: 'ativar', reason });
+    return res.json(emergencyState());
+  }
+  if (['desativar', 'release', 'off'].includes(a)) {
+    if (String(req.body?.confirm || '') !== 'RETOMAR') return res.status(400).json({ ok: false, error: 'Para retomar envie confirm: "RETOMAR" (confirmação dupla)' });
+    setStopped(false); alerts.resolve('emergency');
+    // o Autobot NÃO volta sozinho: fica em pausa até o dono o retomar
+    if (autobot.enabled && !autobot.paused) { autobot.paused = true; autobot.pausedReason = 'após emergência — retome o Autobot no painel'; await saveAutobot(); }
+    ab25.event('emergencia', 'Emergência desativada (Autobot fica em pausa até ser retomado)'); jlog.warn('emergency', { action: 'desativar' });
+    return res.json(emergencyState());
+  }
+  res.status(400).json({ ok: false, error: 'Ação inválida (ativar | desativar com confirm "RETOMAR")' });
+}));
+
+// ---------- Autobot 3 modos ----------
+const AB_SAVED = { at: false };   // havia configuração guardada (ficheiro, Gist ou BD) antes do arranque?
+function ensureMode25() {
+  if (autobot.mode25 && autobot25Mod.normMode(autobot.mode25)) return;
+  const r = autobot25Mod.resolveInitialMode(autobot, { hadSavedConfig: AB_SAVED.at });
+  autobot.mode25 = r.mode; autobot.mode25MigratedFrom = r.migrated; autobot.mode25MigratedAt = nowIso();
+  console.log('[autobot25] modo ' + r.mode + ' (' + r.migrated + ')');
+  saveAutobot().catch(() => {});
+}
+const cfg25 = () => ({ ...autobot25Mod.DEFAULTS, ...autobot });
+function usedTodayUsdt() {
+  const d = new Date().toISOString().slice(0, 10);
+  return histAll().filter(t => t.source && String(t.source).startsWith('autobot') && String(t.at || '').startsWith(d) && ['dry_run', 'executed', 'partial'].includes(t.status) && t.type !== 'rebalance')
+    .reduce((s, t) => s + (Number(t.filledBuy) > 0 && Number(t.buyAvg) > 0 ? Number(t.filledBuy) * Number(t.buyAvg) : Number(t.amount) || 0), 0);
+}
+// saldo para o critério «saldo»: em simulação o capital virtual (com reequilíbrio virtual possível); em real não se aplica (o automático não executa em real)
+function balanceOk25(o) {
+  const [base, quoteCur] = String(o.symbol).split('/'), need = Number(o.invest) || 0;
+  if (realOrdersAllowed()) return { ok: false, detail: 'modo real: o automático não executa' };
+  if (o.type === 'triangular') {               // 2.7.0: triangular = tudo na mesma corretora; precisa do ativo inicial lá (sem reequilíbrio)
+    const start = o.start || 'USDT', have = o24Balance(o.buyExchange, start);
+    if (have == null) return { ok: false, detail: `saldo de ${start} na ${o.buyExchange} desconhecido` };
+    return { ok: have >= need, detail: `${start} na ${o.buyExchange}: ${have.toFixed(2)} · precisa ${need.toFixed(2)} (capital virtual; triangular sem reequilíbrio)` };
+  }
+  const here = o24Balance(o.buyExchange, quoteCur);
+  if (here == null) return { ok: false, detail: `saldo de ${quoteCur} na ${o.buyExchange} desconhecido` };
+  const donors = Object.keys(ledger.bal).filter(x => x !== o.buyExchange).reduce((s, x) => s + ledger.get(x, quoteCur), 0);
+  const ok = here >= need || (here > 0 && here + donors >= need);
+  return { ok, detail: `${quoteCur} na ${o.buyExchange}: ${here.toFixed(2)}${donors ? ` (+${donors.toFixed(2)} reequilibrável)` : ''} · precisa ${need.toFixed(2)} (capital virtual)` };
+}
+const health25 = id => (breaker.isOpen(id) ? 'indisponivel' : degraded(id) ? 'degradada' : 'ok');
+// rota do scanner → formato dos critérios (usa o tamanho que o Autobot executaria)
+function o25From(o) {
+  const pv = o.preview || {}, full = pv.meetsMin !== false && o.netProfit > 0;
+  const useMaxAmt = !full && pv.maxAmount > 0 && pv.maxInvest > 0;
+  const invest = useMaxAmt ? Math.min(pv.maxInvest, (autobot.amount || DEFAULT_AMOUNT)) : (pv.invest != null ? pv.invest : o.amount * o.buyPrice);
+  const net = useMaxAmt ? pv.maxNetProfit : o.netProfit, netPct = useMaxAmt ? (pv.maxNetProfit / pv.maxInvest * 100) : o.netPct;
+  return { id: o.id, symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, amount: useMaxAmt ? pv.maxAmount : o.amount, invest, netProfit: net, netPct, grossPct: o.grossPct,
+    slippagePct: o.slippagePct, depthQuote: o.depthQuote, quoteAgeMs: o.quoteAgeMs == null ? null : o.quoteAgeMs + Math.max(0, Date.now() - (o.computedAt || Date.now())), buyPrice: o.buyPrice, sellPrice: o.sellPrice, type: o.type || 'simultanea' };
+}
+function eval25(o) {
+  const F = filters(), rs = riskMgr.state();
+  return autobot25Mod.evaluate(o, { cfg: cfg25(), minNetPctServer: F.minNetPct, maxSlippageServer: F.maxSlippagePct, minDepthServer: F.minDepthQuote, maxAgeServer: F.maxQuoteAgeMs,
+    balanceOk: balanceOk25, health: health25, openOps: rs.open + exec25.inFlight().length, riskMaxConcurrent: rs.maxConcurrent, usedTodayUsdt: usedTodayUsdt(), pnlToday: rs.pnlToday,
+    riskDailyLoss: rs.dailyLossLimit, emergency: !!STOPPED, realOrders: realOrdersAllowed() });
+}
+const det25 = { sig: null, at: 0 };
+function logDetection(kind, o, ev) {
+  const sig = o ? `${o.id}|${Number(o.netPct).toFixed(3)}|${ev && ev.pass}` : 'none';
+  if (sig === det25.sig && Date.now() - det25.at < 5 * 60000) return;
+  det25.sig = sig; det25.at = Date.now();
+  if (!o) { ab25.event(kind, 'Nenhuma rota acima do mínimo'); return; }
+  ab25.event(kind, `${o.symbol} ${o.buyExchange}→${o.sellExchange} · líquido ${Number(o.netProfit).toFixed(4)} USDT (${Number(o.netPct).toFixed(3)}%) · critérios ${ev.pass ? 'todos ok' : 'falham: ' + ev.failed.join(', ')}`, { route: o, pass: ev.pass, failed: ev.failed });
+  if (cfg25().alerts && ev.pass) alerts.raise('info', 'autobot_detect', `Autobot (${autobot.mode25}): oportunidade ${o.symbol} ${o.buyExchange}→${o.sellExchange} líquido ${Number(o.netProfit).toFixed(4)} USDT — ${autobot.mode25 === 'semiautomatico' ? 'aguarda aprovação' : 'só registada'}`);
+}
+// chamado por autobotTick com a pesquisa feita. Devolve true se o tick termina aqui (monitorização/semi ou recusa do automático)
+function autobotTick25(data, cands) {
+  ensureMode25();
+  const m = autobot.mode25, list = (data.opportunities || []).filter(o => o.type !== 'transfer');
+  const top = cands[0] ? o25From(cands[0]) : (list[0] ? o25From(list[0]) : null);
+  if (m === 'monitorizacao') {
+    const ev = top ? eval25(top) : null; logDetection('detecao', top, ev);
+    autoState.lastAction = { at: nowIso(), status: 'monitor', message: top ? `Monitorização: ${top.symbol} ${top.buyExchange}→${top.sellExchange} líquido ${Number(top.netProfit).toFixed(4)} USDT (só registado)` : 'Monitorização: nenhuma rota' };
+    return true;
+  }
+  if (m === 'semiautomatico') {
+    const cur = rk => { const o = list.find(x => `${x.symbol}|${x.buyExchange}|${x.sellExchange}` === rk); return o ? o25From(o) : null; };
+    ab25.expire({ current: cur, tolBps: cfg25().approvalPriceTolBps });
+    if (top) {
+      const ev = eval25(top);
+      if (ev.pass) { const p = ab25.propose(top, { ttlSec: cfg25().approvalTtlSec, evaluation: ev, amount: top.amount }); autoState.lastAction = { at: nowIso(), status: 'approval', message: `Semiautomático: pedido ${p.approval.id} aguarda aprovação (${top.symbol} ${top.buyExchange}→${top.sellExchange})` }; }
+      else { logDetection('detecao', top, ev); autoState.lastAction = { at: nowIso(), status: 'waiting', message: 'Semiautomático: melhor rota não passa os critérios (' + ev.failed.join(', ') + ')' }; }
+    } else autoState.lastAction = { at: nowIso(), status: 'waiting', message: 'Semiautomático: nenhuma rota acima do mínimo' };
+    return true;
+  }
+  // automático: só simulação / LIVE-DEMO
+  if (realOrdersAllowed()) { ab25.event('recusa', 'Automático não executa em modo real (2.5.0): só simulação/LIVE-DEMO'); autoState.lastAction = { at: nowIso(), status: 'blocked', message: 'Automático não executa em modo real' }; return true; }
+  return false;
+}
+// filtro do automático: só rotas que passam TODOS os critérios
+function autoFilter25(cands) {
+  const out = [];
+  for (const o of cands) { const x = o25From(o), ev = eval25(x); if (ev.pass) out.push(o); else if (o === cands[0]) logDetection('recusa', x, ev); }
+  return out;
+}
+function autobot25Status() {
+  ensureMode25();
+  const top = lastSharedScan.list && lastSharedScan.list[0] ? o25From(lastSharedScan.list[0]) : null;
+  return { ok: true, mode: autobot.mode25, modes: autobot25Mod.MODES.map(id => ({ id, label: autobot25Mod.MODE_LABEL[id] })), migratedFrom: autobot.mode25MigratedFrom || null,
+    enabled: autobot.enabled, paused: !!autobot.paused, pausedReason: autobot.pausedReason || null, emergency: !!STOPPED, label: SIM() ? 'SIMULADO' : 'REAL', systemMode: modeInfo().mode,
+    config: { amount: autobot.amount, minProfitUsdt: autobot.minProfitUsdt, intervalSec: autobot.intervalSec, exchanges: autobot.exchanges, symbols: autobot.symbols, ...Object.fromEntries(Object.keys(autobot25Mod.DEFAULTS).map(k => [k, cfg25()[k]])) },
+    effective: { minNetPct: cfg25().minNetPct != null ? Math.max(cfg25().minNetPct, filters().minNetPct) : filters().minNetPct, maxSlippagePct: cfg25().maxSlippagePct != null ? Math.min(cfg25().maxSlippagePct, filters().maxSlippagePct) : filters().maxSlippagePct,
+      minLiquidityUsdt: cfg25().minLiquidityUsdt != null ? Math.max(cfg25().minLiquidityUsdt, filters().minDepthQuote) : filters().minDepthQuote, maxConcurrent: riskMgr.state().maxConcurrent, dailyLossLimit: riskMgr.state().dailyLossLimit, maxExposurePerExchange: riskMgr.state().maxExposurePerExchange, demoCapitalUsdt: DEMO_CAPITAL_USDT, usedTodayUsdt: +usedTodayUsdt().toFixed(4), pnlToday: riskMgr.state().pnlToday },
+    exchangesAvailable: EXCHANGES, stablesAvailable: [...new Set(SYMBOLS.flatMap(s => s.split('/')))],
+    topRoute: top ? { ...top, evaluation: eval25(top) } : null, approvals: ab25.list(), activity: ab25.activity(50), lastAction: autoState.lastAction, execEngine: EXEC25_AUTOBOT ? 'etapas 2.5' : 'caminho 2.4' };
+}
+app.get('/api/autobot25', wrap(async (req, res) => { const s = autobot25Status(); s.history = (await exec25.list({ limit: 50 })).filter(o => String(o.source || '').startsWith('autobot')).slice(0, 20); res.json(s); }));
+app.post('/api/autobot25', wrap(async (req, res) => {
+  const b = req.body || {}, was = autobot.enabled, prevMode = autobot.mode25;
+  const base = sanitizeAutobot({ enabled: b.enabled, amount: b.amount, minProfitUsdt: b.minProfitUsdt, intervalSec: b.intervalSec, exchanges: b.exchanges, symbols: b.symbols });
+  const rs = riskMgr.state();
+  // sanitize25 parte da configuração já validada (base): antes partia da antiga e apagava enabled/amount/intervalSec enviados
+  autobot = { ...base, ...autobot25Mod.sanitize25(b, base, { riskMaxConcurrent: rs.maxConcurrent, riskDailyLoss: rs.dailyLossLimit }) };
+  if (autobot.enabled && !was) { autoState.startedAt = nowIso(); autoState.trades = 0; autoState.simulated = 0; autoState.profitUsdt = 0; }
+  if (prevMode !== autobot.mode25) { ab25.event('modo', `Modo do Autobot: ${prevMode || '—'} → ${autobot.mode25}`); if (autobot.mode25 !== 'semiautomatico') ab25.cancelAll('modo mudou para ' + autobot.mode25); }
+  await saveAutobot(); scheduleAutobot();
+  const s = autobot25Status(); res.json(s);
+}));
+app.get('/api/autobot25/activity', wrap(async (req, res) => res.json({ ok: true, activity: ab25.activity(Math.min(Math.max(Number(req.query.limit) || 50, 1), 200)) })));
+app.get('/api/autobot25/approvals', wrap(async (req, res) => res.json({ ok: true, approvals: ab25.list({ all: req.query.all === '1' }) })));
+app.post('/api/autobot25/approvals/:id', wrap(async (req, res) => {
+  const id = String(req.params.id).slice(0, 40), d = String(req.body?.decision || '').toLowerCase();
+  if (!['aprovar', 'rejeitar'].includes(d)) return res.status(400).json({ ok: false, error: 'decision: aprovar | rejeitar' });
+  if (d === 'aprovar' && STOPPED) return res.status(423).json({ ok: false, error: 'Paragem de emergência ativa — nada é aprovado' });
+  const list = (lastSharedScan.list || []);
+  const cur = rk => { const o = list.find(x => `${x.symbol}|${x.buyExchange}|${x.sellExchange}` === rk); return o ? o25From(o) : (Date.now() - lastSharedScan.at > 5 * 60000 ? undefined : null); };
+  const r = ab25.decide(id, d, { current: cur, tolBps: cfg25().approvalPriceTolBps });
+  if (!r.ok) return res.status(r.code || 409).json({ ok: false, error: r.error, approval: r.approval || null });
+  if (!r.execute) return res.json({ ok: true, approval: r.approval });
+  // aprovado: volta a avaliar os critérios com o que se sabe agora; o servidor recalcula com livros frescos dentro da execução
+  const route = r.approval.route, latest = cur(r.approval.routeKey) || route, ev = eval25({ ...route, ...latest });
+  if (!ev.pass) { ab25.attachOp(id, null, 'recusado'); ab25.event('recusa', `Aprovado mas recusado na reavaliação: ${ev.failed.join(', ')}`, { approvalId: id }); return res.status(409).json({ ok: false, status: 'blocked', approval: r.approval, evaluation: ev, message: 'Critérios deixaram de passar: ' + ev.reason }); }
+  const out = await startOp25({ buyExchange: route.buyExchange, sellExchange: route.sellExchange, symbol: route.symbol, amount: Number(route.amount) || autobot.amount }, { source: 'autobot-semi', rawKey: 'semi:' + id, approvalId: id });
+  res.status(out.code).json({ ...out.body, approval: r.approval });
+}));
+// =========================================== fim 2.5.0 ===========================================
+
+// =========================================== 2.6.0 ===========================================
+// Livro de ofertas e mercado spot SÓ DE LEITURA (jet7-market26.js), histórico/análise/CSV e dashboard (jet7-dash26.js + jet7-history26.js).
+// Rotas novas: só GET (mais POST /api/market26/simulate, que só calcula e grava um registo SIMULADO). Nenhuma chama createOrder.
+const market26Limiter = new guard.RateLimiter({ windowMs: 60000, max: core.num(ENV.MARKET26_RATE_PER_MIN, 120) });
+const hist26Limiter = new guard.RateLimiter({ windowMs: 60000, max: core.num(ENV.HISTORY26_RATE_PER_MIN, 60) });
+const csv26Limiter = new guard.RateLimiter({ windowMs: 60000, max: core.num(ENV.HISTORY26_CSV_PER_MIN, 6) });
+const SIMS26_FILE = path.join(DATA_DIR, 'spot-sims-26.json');
+let sims26Timer = null;
+const market26 = market26Mod.register(app, {
+  wrap, limiter: market26Limiter, ip: guard.clientIp, exchanges: EXCHANGES, symbols: [...new Set(SYMBOLS.concat(FIAT_ENABLED ? FIAT_SYMBOLS : []))],
+  supports, client, readRetry, bookOf, redact: guard.redact,
+  health: id => ({ status: breaker.isOpen(id) ? 'indisponivel' : degraded(id) ? 'degradada' : 'ok', circuit: breaker.state(id), recentFailures: exHealth.recentFailures(id) }),
+  onSuccess: (id, ms) => breaker.success(id, ms), onFailure: (id, e) => breaker.failure(id, e),
+  fee: (id, s) => { try { const ex = client(id); return { taker: takerFee(ex, s), maker: makerFee(ex, s), source: feeInfo(ex, s, 'taker').source }; } catch (e) { return {}; } },
+  mode: () => modeInfo().mode,
+  persist: {
+    load: () => (PG ? [] : readJSON(SIMS26_FILE, [])),
+    save: list => { clearTimeout(sims26Timer); sims26Timer = setTimeout(() => { try { if (PG) db.setSetting('spot_sims_26', list); else writeJSON(SIMS26_FILE, list); } catch (e) {} }, 1000); if (sims26Timer.unref) sims26Timer.unref(); }
+  }
+});
+// histórico: Postgres (trades, colunas compactas, sem etapas/mensagens) + registos em memória ainda não gravados; sem BD: ficheiro (≤1000)
+async function loadTrades26(f, cap) {
+  if (!PG || !db || !db.state.ready) return histAll().slice(0, cap);
+  const w = ["uid=''"], p = [];
+  if (f.from != null) { p.push(new Date(f.from).toISOString()); w.push(`at >= $${p.length}`); }
+  if (f.to != null) { p.push(new Date(f.to).toISOString()); w.push(`at <= $${p.length}`); }
+  if (f.exchange) { p.push(f.exchange); w.push(`(buy_exchange = $${p.length} OR sell_exchange = $${p.length})`); }
+  if (f.symbol) { p.push(f.symbol); w.push(`symbol = $${p.length}`); }
+  if (f.type) { p.push(f.type); w.push(f.type === 'taker' ? `(type IS NULL OR type = $${p.length})` : `type = $${p.length}`); }
+  p.push(cap);
+  const r = await db.pool.query(`SELECT (data - 'steps' - 'message' - 'moves') AS data FROM trades WHERE ${w.join(' AND ')} ORDER BY at DESC, id DESC LIMIT $${p.length}`, p);
+  const rows = r.rows.map(x => x.data), seen = new Set(rows.map(t => db.tradeKey(t)));
+  for (const t of memHist) if (!seen.has(db.tradeKey(t))) rows.push(t);           // ainda na fila de escrita (DB_FLUSH_MS)
+  return rows;
+}
+async function loadOps26(f, cap) {
+  let ops = []; try { ops = await execStore.listExecOps({ limit: cap }); } catch (e) { ops = []; }
+  return ops.filter(o => { const t = Date.parse(o.createdAt || o.updatedAt || 0); return (f.from == null || t >= f.from) && (f.to == null || t <= f.to); });
+}
+function dash26Data() {
+  if (EXCHANGES.some(hasKeys) && Date.now() - capCache.at > 5 * 60000) readRealBalances().catch(() => {});   // atualiza em segundo plano (como o executive)
+  const book = capitalBook(capCache), hasReal = Object.keys(capCache.real || {}).length > 0, vt = book.virtual || {};
+  const inFlightUsd = exec25.inFlight().reduce((s, o) => { const r = o.route || {}; return s + (Number(r.amount) || 0) * (Number(r.buyPrice) || 1); }, 0);
+  const sc = scannerState.last, top = sc && Array.isArray(sc.ranked) ? sc.ranked.find(o => o.executable) : null;
+  const mi = modeInfo();
+  return { version: VERSION, mode: { current: mi.mode, realOrders: mi.realOrders, label: mi.realOrders ? 'REAL' : 'SIMULADO' },
+    real: book.real, hasReal, realErrors: capCache.errors || {}, readAt: book.readAt,
+    virtual: { totalUsd: vt.totalUsd, freeUsd: vt.freeUsd, lockedUsd: vt.lockedUsd, startUsd: vt.totalUsd > 0 ? vt.totalUsd - (Number(demoStats.pnl) || 0) : null },
+    inFlightUsd, unrealizedReal: mi.realOrders ? null : 0,
+    exchanges: exchangeStatus().map(e => ({ id: e.id, keys: e.keys, status: e.status, circuit: e.circuit, health: e.health, latencyMs: e.latencyMs, lastQuoteAgeSec: e.lastQuoteAgeSec, feeSource: e.feeSource })),
+    opportunities: sc ? { total: V(sc.total, 'SIMULADO', 'ESTIMADO pelo Scanner'), executable: V(sc.executable, 'SIMULADO', 'passam todas as validações (ESTIMADO)'), fiatPassing: (fiatCache.list || []).filter(o => o.meetsMin).length, at: sc.at, kind: 'ESTIMADO' } : { total: V(null), executable: V(null) },
+    estimatedNow: top && Number.isFinite(Number(top.netProfit)) ? Number(top.netProfit) : null };
+}
+const dash26 = dash26Mod.register(app, { wrap, ip: guard.clientIp, limiter: hist26Limiter, csvLimiter: csv26Limiter, loadTrades: loadTrades26, loadOps: loadOps26, dashData: dash26Data, tzMin: core.num(ENV.TZ_OFFSET_MIN, 60),
+  startCapital: () => { const vt = capitalBook(capCache).virtual || {}, rt = capitalBook(capCache).real || {}; return { real: rt.totalUsd > 0 ? rt.totalUsd : null, sim: vt.totalUsd > 0 ? vt.totalUsd - (Number(demoStats.pnl) || 0) : null }; } });
+// =========================================== fim 2.6.0 ===========================================
+
+// =========================================== 2.7.0 ===========================================
+// Pares confirmados por loadMarkets (jet7-pairs27.js), motor triangular de 3 pernas na mesma corretora (jet7-tri27.js; só
+// monitorização por omissão, simulação com TRI27_MODE=simular, NUNCA execução), indicadores BNA AOA/USD/EUR (jet7-fx27.js; só
+// informativos, nenhuma CEX tem par AOA), custo bancário por moeda (jet7-fiat27.js) e avaliação Angola (jet7-angola27.js).
+// Rotas novas: só GET. Nenhuma chama createOrder, cancelOrder, withdraw nem transfer.
+const v27 = { triTimer: null, triFirst: null, cexFx: { at: 0, data: null, pending: null } };
+const pairs27Api = pairs27.register(app, { wrap, exchanges: EXCHANGES, cfg: CFG27, redact: guard.redact, covered: coveredSymbol27,
+  loadMarkets: id => ensureMarkets(client(id)), inUse: () => ({ symbols: SYMBOLS, fiatSymbols: FIAT_ENABLED ? FIAT_SYMBOLS : [] }) });
+// deduplicação das simulações triangulares: o MESMO ciclo com os MESMOS preços só conta uma vez (TTL 10 min)
+const tri27Seen = new Map();
+function tri27Dedupe(key, sig) {
+  const now = Date.now(), prev = tri27Seen.get(key);
+  if (prev && prev.sig === sig && now - prev.at < 600000) return true;
+  tri27Seen.set(key, { sig, at: now });
+  if (tri27Seen.size > 500) for (const [k, v] of tri27Seen) if (now - v.at > 600000) tri27Seen.delete(k);
+  return false;
+}
+const tri27 = tri27Mod.register(app, {
+  wrap, cfg: CFG27, exchanges: CFG27.triExchanges,
+  markets: async id => { if (breaker.isOpen(id)) throw new Error(id + ': disjuntor aberto'); await refreshFees(id).catch(() => {}); return ensureMarkets(client(id)); },
+  book: (id, symbol) => bookOf(id, symbol),
+  fee: (id, symbol) => { try { return takerFee(client(id), symbol); } catch (e) { return 0.001; } },
+  amount: () => autobot.amount || DEFAULT_AMOUNT,
+  minNetPct: () => (CFG27.triMinProfitPct != null ? CFG27.triMinProfitPct : minPct()),
+  maxQuoteAgeMs: () => filters().maxQuoteAgeMs,
+  bufferPct: () => filters().slippageBufferPct,
+  evaluate: op => eval25(op),                  // os MESMOS critérios do Autobot 2.5 (inclui saldo do ativo inicial na corretora)
+  record: t => record({ ...t, mode: modeInfo().mode }),
+  dedupe: tri27Dedupe,
+  canRun: () => TRI27_ON && !STOPPED && !memHigh(),
+  health: health25
+});
+function tri27Tick() { tri27.tick().catch(e => { tri27.state.errors++; tri27.state.lastError = String(e.message || e).slice(0, 160); }); }
+if (TRI27_ON) { v27.triFirst = setTimeout(tri27Tick, core.num(ENV.TRI27_FIRST_SEC, 45) * 1000); if (v27.triFirst.unref) v27.triFirst.unref(); v27.triTimer = setInterval(tri27Tick, CFG27.triScanSec * 1000); if (v27.triTimer.unref) v27.triTimer.unref(); }
+// BNA: taxa de referência oficial (cache, timeout, sem valores quando falha)
+const bna27 = fx27Mod.createBNA({ url: ENV.FX27_BNA_URL || fx27Mod.BNA_URL, tipo: String(ENV.FX27_BNA_TIPO || 'B').toUpperCase().slice(0, 1),
+  ttlMs: Math.max(300, core.num(ENV.FX27_TTL_SEC, 3600)) * 1000, timeoutMs: Math.min(30000, Math.max(1000, core.num(ENV.FX27_TIMEOUT_MS, 8000))),
+  staleMaxMs: Math.max(0, core.num(ENV.FX27_STALE_MAX_MIN, 360)) * 60000 });
+const FX27_ENABLED = String(ENV.FX27_ENABLED ?? 'true').toLowerCase() !== 'false';
+// preço implícito USDT/EUR e USDT/USD nas CEX: mediana do meio do livro das corretoras onde o par existe (cache 30 s)
+async function cexFx27() {
+  const c = v27.cexFx;
+  if (c.data && Date.now() - c.at < 30000) return c.data;
+  if (c.pending) return c.pending;
+  c.pending = (async () => {
+    const out = {};
+    for (const symbol of ['USDT/EUR', 'USDT/USD']) {
+      if (!FIAT_ENABLED || !FIAT_SYMBOLS.includes(symbol)) { out[symbol] = null; continue; }
+      const ids = (fiatCache.support && fiatCache.support[symbol]) || [];
+      const rows = [];
+      for (const id of ids) {
+        if (breaker.isOpen(id)) continue;
+        try {
+          const b = await bookOf(id, symbol), bid = Number(b.bids[0] && b.bids[0][0]), ask = Number(b.asks[0] && b.asks[0][0]);
+          if (bid > 0 && ask > 0) rows.push({ id, mid: (bid + ask) / 2, spreadPct: (ask - bid) / ((bid + ask) / 2) * 100, fee: takerFee(client(id), symbol) });
+        } catch (e) {}
+      }
+      out[symbol] = rows.length ? { mid: fx27Mod.median(rows.map(r => r.mid)), spreadPct: fx27Mod.median(rows.map(r => r.spreadPct)), fee: fx27Mod.median(rows.map(r => r.fee)), exchanges: rows.map(r => r.id), at: new Date().toISOString() } : null;
+    }
+    c.data = out; c.at = Date.now(); return out;
+  })().finally(() => { c.pending = null; });
+  return c.pending;
+}
+if (FX27_ENABLED) fx27Mod.register(app, { wrap, bna: bna27, cex: cexFx27, bank: () => BANK27,
+  defaults: () => { const st = stats24h(); return { amountUsdt: autobot.amount || DEFAULT_AMOUNT, profitUsdt: Number.isFinite(Number(st.totalProfit)) ? Number(st.totalProfit) : null, profitLabel: 'SIMULADO — lucro simulado das últimas 24 h (rotas simultâneas), não realizado' }; } });
+else app.get('/api/fx27', (req, res) => res.json({ ok: true, enabled: false, status: 'indisponivel', warnings: [fx27Mod.WARN_AOA, 'Indicadores BNA desligados (FX27_ENABLED=false).'] }));
+angola27.register(app, { wrap, health: id => (EXCHANGES.includes(id) ? health25(id) : null) });
+// custos fiat por moeda (para a página)
+app.get('/api/fiat27', wrap(async (req, res) => res.json({ ok: true, readOnly: true, simulation: true, symbols: FIAT_ENABLED ? FIAT_SYMBOLS : [], support: fiatCache.support || {}, inventoryOps: SIM_INV_OPS,
+  bank: BANK27, explain: 'Custo por operação = taxas das 2 corretoras + slippage (VWAP) + reequilíbrio do USDT (rede mais barata ÷ SIM_INV_OPS) + custo bancário da moeda (pct do valor + fixo ÷ SIM_INV_OPS). «por confirmar» = valor não definido: o custo real SEPA/USD é desconhecido e o resultado fica otimista.',
+  usdtUsd: 'Conversão USDT→USD 1:1 só é usada como ESTIMATIVA marcada quando não há livro USDT/USD lido.' })));
+function v27Health() {
+  try {
+    const ts = tri27.snapshot(), fx = bna27.view();
+    return { readOnly: true, realOrders: false,
+      pairs: { stable: CFG27.stableSymbols, fiat: CFG27.fiatSymbols, inUse: { symbols: SYMBOLS, fiatSymbols: FIAT_ENABLED ? FIAT_SYMBOLS : [] }, lastCheckAt: pairs27Api.cache.data ? pairs27Api.cache.data.at : null },
+      triangular: { mode: CFG27.triMode, on: TRI27_ON, executable: false, exchanges: CFG27.triExchanges, scanSec: CFG27.triScanSec, runs: ts.runs, at: ts.at, ms: ts.ms, monitored: ts.monitored.length, opportunities: ts.opportunities.length, simulated: ts.simulated, errors: ts.errors, lastError: ts.lastError },
+      fx: { enabled: FX27_ENABLED, status: fx.status, date: fx.usd ? fx.usd.date : null, usdAoa: fx.usd ? fx.usd.rate : null, eurAoa: fx.eur ? fx.eur.rate : null, error: fx.error || null, indicatorOnly: true },
+      bank: Object.fromEntries(Object.entries(BANK27).map(([k, v]) => [k, { pct: v.pct, fixed: v.fixed, status: v.status }])) };
+  } catch (e) { return { error: String(e.message || e).slice(0, 120) }; }
+}
+// =========================================== fim 2.7.0 ===========================================
+
 // =========================================== fim 2.2.0 ===========================================
 
 app.listen(PORT, () => console.log(`JET7 server ${VERSION} na porta ${PORT} — DRY_RUN=${DRY_RUN}`));

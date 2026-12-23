@@ -1,0 +1,37 @@
+/* JET7 2.4.0 — barra "melhor rota agora" e tabela de oportunidades com risco. Usa as variáveis do tema existente. */
+.j24-bar[hidden], .j24-ops[hidden] { display: none !important; }
+.j24-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--line2, #2e2e2e); border-left: 3px solid var(--or, #ff5a1f); border-radius: var(--r, 12px); background: var(--card, #121212); font: 500 13px/1.4 var(--sans); }
+.j24-bar .j24-k { color: var(--ink3, #8c8c8c); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.j24-bar .j24-v { font-family: var(--mono); color: var(--ink, #f2f2f2); }
+.j24-bar .j24-route { font-weight: 700; color: var(--ink, #f2f2f2); }
+.j24-bar .j24-sep { flex: 1 1 auto; }
+.j24-pos { color: var(--gr, #22e07a) !important; }
+.j24-neg { color: #ff5d5d !important; }
+.j24-tag { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border-radius: 999px; font: 700 10.5px/1.2 var(--sans); letter-spacing: .06em; text-transform: uppercase; border: 1px solid currentColor; white-space: nowrap; }
+.j24-tag--sim { color: var(--or, #ff5a1f); background: rgba(255, 90, 31, .1); }
+.j24-tag--real { color: var(--gr, #22e07a); background: rgba(34, 224, 122, .08); }
+.j24-tag--ok { color: var(--gr, #22e07a); }
+.j24-tag--no { color: #ff8a5d; }
+.j24-tag--na { color: var(--ink3, #8c8c8c); }
+.j24-r--baixo { color: var(--gr, #22e07a); }
+.j24-r--médio { color: #ffc24b; }
+.j24-r--alto { color: #ff5d5d; }
+.j24-why { color: var(--ink2, #a3a3a3); font-size: 12px; }
+.j24-ops { margin: 0 0 16px; padding: 14px 16px; }
+.j24-ops h3 { font: 700 14px/1.3 var(--sans); margin: 0 0 4px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.j24-ops .j24-sub { color: var(--ink3, #8c8c8c); font-size: 12px; margin: 0 0 10px; }
+.j24-f { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin: 0 0 10px; }
+.j24-f label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--ink3, #8c8c8c); text-transform: uppercase; letter-spacing: .06em; }
+.j24-f select, .j24-f input[type=number] { min-height: 36px; min-width: 110px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line2, #2e2e2e); background: var(--card2, #0e0e0e); color: var(--ink, #f2f2f2); font: 500 13px/1 var(--sans); }
+.j24-f input[type=number] { width: 110px; }
+.j24-f .j24-ck { flex-direction: row; align-items: center; min-height: 36px; text-transform: none; letter-spacing: 0; font-size: 13px; color: var(--ink2, #a3a3a3); }
+.j24-tw { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.j24-t { width: 100%; border-collapse: collapse; font-size: 12.5px; min-width: 860px; }
+.j24-t th { text-align: left; font: 600 10.5px/1.2 var(--sans); color: var(--ink3, #8c8c8c); text-transform: uppercase; letter-spacing: .06em; padding: 8px 8px; border-bottom: 1px solid var(--line2, #2e2e2e); white-space: nowrap; }
+.j24-t td { padding: 9px 8px; border-bottom: 1px solid var(--line, #222); vertical-align: top; }
+.j24-t td.n, .j24-t th.n { text-align: right; font-family: var(--mono); white-space: nowrap; }
+.j24-t tr.j24-x td:first-child { box-shadow: inset 3px 0 0 var(--gr, #22e07a); }
+.j24-t .j24-rt b { display: block; }
+.j24-t .j24-rt small { color: var(--ink3, #8c8c8c); }
+.j24-empty { color: var(--ink2, #a3a3a3); padding: 12px 4px; }
+@media (max-width: 640px) { .j24-bar { font-size: 12px; padding: 10px 12px; } .j24-f select, .j24-f input[type=number] { min-width: 0; width: calc(50vw - 40px); } }

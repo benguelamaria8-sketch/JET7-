@@ -35,6 +35,12 @@ function createLocalStore({ dir, flushMs = 2000, limits = {} } = {}) {
   for (const k of ['ops', 'audit']) if (!Array.isArray(q[k])) q[k] = [];
   for (const k of ['opp', 'stable', 'entries']) if (!Array.isArray(h[k])) h[k] = [];
   const byId = new Map(q.ops.map(o => [o.id, o])), byKey = new Map(q.ops.map(o => [o.idemKey, o.id]));
+  // 2.5.0: operações com etapas, aprovações e atividade do Autobot (ficheiro próprio, gravação síncrona nas operações)
+  const XF = path.join(dir, 'jet7-ops25.json');
+  const x = readJSON(XF, null) || { ops: [], approvals: [], events: [] };
+  for (const k of ['ops', 'approvals', 'events']) if (!Array.isArray(x[k])) x[k] = [];
+  L.maxOps25 = L.maxOps25 || 500; L.maxEvents25 = L.maxEvents25 || 500;
+  const saveX = () => { if (!closed) { try { writeAtomic(XF, x); } catch (e) {} } };
   let hTimer = null, closed = false;
   const saveQ = () => { if (!closed) writeAtomic(QF, q); };
   const saveH = () => { clearTimeout(hTimer); hTimer = null; try { writeAtomic(HF, h); } catch (e) {} };
@@ -131,6 +137,28 @@ function createLocalStore({ dir, flushMs = 2000, limits = {} } = {}) {
       byId.clear(); byKey.clear(); for (const o of q.ops) { byId.set(o.id, o); byKey.set(o.idemKey, o.id); }
       saveQ(); saveH();
       return out;
+    },
+    // ---------- 2.5.0 ----------
+    async insertExecOp(op) {
+      if (op.key && x.ops.some(o => o.key === op.key)) return null;
+      if (x.ops.some(o => o.id === op.id)) return null;
+      x.ops.push(clone(op)); if (x.ops.length > L.maxOps25) { const keep = x.ops.filter(o => o.state === 'em_curso' || o.needsReconcile); const rest = x.ops.filter(o => !(o.state === 'em_curso' || o.needsReconcile)); x.ops = [...rest.slice(-(L.maxOps25 - keep.length)), ...keep].sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))); }
+      saveX(); return clone(op);
+    },
+    async updateExecOp(op) { const i = x.ops.findIndex(o => o.id === op.id); if (i >= 0) x.ops[i] = clone(op); else x.ops.push(clone(op)); saveX(); },
+    async getExecOp(id) { return clone(x.ops.find(o => o.id === String(id)) || null); },
+    async getExecOpByKey(k) { return clone(x.ops.find(o => o.key === k) || null); },
+    async listExecOps({ states = null, limit = 50 } = {}) { return x.ops.filter(o => !states || states.includes(o.state)).slice(-limit).reverse().map(clone); },
+    async putApproval(a) { const i = x.approvals.findIndex(o => o.id === a.id); if (i >= 0) x.approvals[i] = clone(a); else x.approvals.push(clone(a)); if (x.approvals.length > 300) x.approvals = x.approvals.filter(o => o.state === 'pendente').concat(x.approvals.filter(o => o.state !== 'pendente').slice(-200)); saveX(); },
+    async listApprovals({ states = null, limit = 100 } = {}) { return x.approvals.filter(o => !states || states.includes(o.state)).slice(-limit).reverse().map(clone); },
+    async addAutobotEvent(e) { x.events.push(clone(e)); if (x.events.length > L.maxEvents25) x.events.splice(0, x.events.length - L.maxEvents25); saveX(); },
+    async listAutobotEvents({ limit = 200 } = {}) { return x.events.slice(-limit).reverse().map(clone); },
+    async cleanup25({ opsDays = 30, eventsDays = 7 } = {}) {
+      const now = Date.now(), b = [x.ops.length, x.events.length, x.approvals.length];
+      x.ops = x.ops.filter(o => o.state === 'em_curso' || o.needsReconcile || Date.parse(o.createdAt) >= now - opsDays * 86400000);
+      x.events = x.events.filter(e => Date.parse(e.at) >= now - eventsDays * 86400000);
+      x.approvals = x.approvals.filter(a => a.state === 'pendente' || Date.parse(a.decidedAt || a.createdAt) >= now - 7 * 86400000);
+      saveX(); return { jet7_exec_ops: b[0] - x.ops.length, jet7_autobot_events: b[1] - x.events.length, jet7_autobot_approvals: b[2] - x.approvals.length };
     },
     async counts() { return { jet7_sim_queue: q.ops.length, jet7_trade_audit: q.audit.length + h.entries.length, jet7_opp_history: h.opp.length, jet7_stable_snapshots: h.stable.length }; },
     flush() { saveH(); },

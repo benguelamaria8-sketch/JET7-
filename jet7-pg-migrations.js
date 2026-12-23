@@ -5,7 +5,7 @@
 const { Pool } = require('pg');
 
 const QUEUE_STATES = ['pending', 'executing', 'done', 'failed', 'compensating'];
-const SCHEMA_VERSION = '2.2.0-b1';
+const SCHEMA_VERSION = '2.5.0-a1';   // 2.5.0: + jet7_exec_ops, jet7_autobot_approvals, jet7_autobot_events (só CREATE ... IF NOT EXISTS)
 
 const MIGRATIONS = [
   `CREATE TABLE IF NOT EXISTS jet7_schema_migrations (
@@ -53,7 +53,23 @@ const MIGRATIONS = [
      depth_quote double precision, score integer, depeg boolean NOT NULL DEFAULT false,
      data jsonb NOT NULL DEFAULT '{}'::jsonb)`,
   `CREATE INDEX IF NOT EXISTS jet7_stable_snapshots_at ON jet7_stable_snapshots (at DESC)`,
-  `CREATE INDEX IF NOT EXISTS jet7_stable_snapshots_sym ON jet7_stable_snapshots (symbol, at DESC)`
+  `CREATE INDEX IF NOT EXISTS jet7_stable_snapshots_sym ON jet7_stable_snapshots (symbol, at DESC)`,
+  // ---------- 2.5.0 (aditivas) ----------
+  // operações com etapas (execução 2.5): o documento completo (rota, 10 etapas, resultado) em data; op_key UNIQUE = idempotência
+  `CREATE TABLE IF NOT EXISTS jet7_exec_ops (
+     id text PRIMARY KEY, op_key text, state text NOT NULL, simulated boolean NOT NULL DEFAULT true, source text,
+     data jsonb NOT NULL DEFAULT '{}'::jsonb, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS jet7_exec_ops_key ON jet7_exec_ops (op_key) WHERE op_key IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS jet7_exec_ops_state ON jet7_exec_ops (state, created_at DESC)`,
+  // pedidos de aprovação do Autobot semiautomático
+  `CREATE TABLE IF NOT EXISTS jet7_autobot_approvals (
+     id text PRIMARY KEY, state text NOT NULL, data jsonb NOT NULL DEFAULT '{}'::jsonb,
+     created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now())`,
+  `CREATE INDEX IF NOT EXISTS jet7_autobot_approvals_state ON jet7_autobot_approvals (state, created_at DESC)`,
+  // atividade do Autobot (deteções, aprovações, execuções, recusas, emergência)
+  `CREATE TABLE IF NOT EXISTS jet7_autobot_events (
+     id text PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), kind text NOT NULL, data jsonb NOT NULL DEFAULT '{}'::jsonb)`,
+  `CREATE INDEX IF NOT EXISTS jet7_autobot_events_at ON jet7_autobot_events (at DESC)`
 ];
 
 const safeMsg = m => String(m || '').replace(/postgres(ql)?:\/\/\S+/gi, 'postgres://***').slice(0, 200);
@@ -228,11 +244,44 @@ function createPgExtras({ pool, url, ssl = true, max = 2, log = console } = {}) 
     const x = r.rows[0];
     return { jet7_sim_queue: +x.q, jet7_trade_audit: +x.a, jet7_opp_history: +x.o, jet7_stable_snapshots: +x.s };
   }
+  // ---------- 2.5.0: operações com etapas, aprovações e atividade do Autobot ----------
+  async function insertExecOp(op) {
+    const r = await q(`INSERT INTO jet7_exec_ops (id, op_key, state, simulated, source, data) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`,
+      [op.id, op.key || null, op.state, op.simulated !== false, op.source || null, JSON.stringify(op)]);
+    return r.rows[0] ? op : null;
+  }
+  async function updateExecOp(op) {
+    await q(`INSERT INTO jet7_exec_ops (id, op_key, state, simulated, source, data) VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (id) DO UPDATE SET state=EXCLUDED.state, data=EXCLUDED.data, updated_at=now()`, [op.id, op.key || null, op.state, op.simulated !== false, op.source || null, JSON.stringify(op)]);
+  }
+  const getExecOp = async id => { const r = await q('SELECT data FROM jet7_exec_ops WHERE id=$1', [String(id)]); return r.rows[0] ? r.rows[0].data : null; };
+  const getExecOpByKey = async k => { const r = await q('SELECT data FROM jet7_exec_ops WHERE op_key=$1', [String(k)]); return r.rows[0] ? r.rows[0].data : null; };
+  async function listExecOps({ states = null, limit = 50 } = {}) {
+    const r = await q(`SELECT data FROM jet7_exec_ops WHERE ($1::text[] IS NULL OR state = ANY($1::text[])) ORDER BY created_at DESC LIMIT $2`, [states, Math.min(Math.max(Number(limit) || 50, 1), 1000)]);
+    return r.rows.map(x => x.data);
+  }
+  async function putApproval(a) {
+    await q(`INSERT INTO jet7_autobot_approvals (id, state, data) VALUES ($1,$2,$3) ON CONFLICT (id) DO UPDATE SET state=EXCLUDED.state, data=EXCLUDED.data, updated_at=now()`, [a.id, a.state, JSON.stringify(a)]);
+  }
+  async function listApprovals({ states = null, limit = 100 } = {}) {
+    const r = await q(`SELECT data FROM jet7_autobot_approvals WHERE ($1::text[] IS NULL OR state = ANY($1::text[])) ORDER BY created_at DESC LIMIT $2`, [states, Math.min(Math.max(Number(limit) || 100, 1), 1000)]);
+    return r.rows.map(x => x.data);
+  }
+  async function addAutobotEvent(e) { await q(`INSERT INTO jet7_autobot_events (id, at, kind, data) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [e.id, e.at || new Date().toISOString(), e.kind, JSON.stringify(e)]); }
+  async function listAutobotEvents({ limit = 200 } = {}) { const r = await q(`SELECT data FROM jet7_autobot_events ORDER BY at DESC LIMIT $1`, [Math.min(Math.max(Number(limit) || 200, 1), 2000)]); return r.rows.map(x => x.data); }
+  // retenção 2.5: operações terminadas e atividade mais antigas que N dias; aprovações decididas > 7 dias
+  async function cleanup25({ opsDays = 30, eventsDays = 7 } = {}) {
+    const a = (await q(`DELETE FROM jet7_exec_ops WHERE created_at < now() - ($1::int * interval '1 day') AND state <> 'em_curso' AND NOT (data ? 'needsReconcile' AND (data->>'needsReconcile')::boolean)`, [Math.round(opsDays)])).rowCount;
+    const b = (await q(`DELETE FROM jet7_autobot_events WHERE at < now() - ($1::int * interval '1 day')`, [Math.round(eventsDays)])).rowCount;
+    const c = (await q(`DELETE FROM jet7_autobot_approvals WHERE state <> 'pendente' AND updated_at < now() - interval '7 days'`)).rowCount;
+    return { jet7_exec_ops: a, jet7_autobot_events: b, jet7_autobot_approvals: c };
+  }
   async function close() { if (own) await pool.end(); }
 
   return {
     kind: 'pg', migrate, insertOp, insertOpStrict, getOp, getOpByKey, transition, setReconcile, addOrderRef, listOps, recentKeys, addAudit, listAudit, recentAuditEntries,
-    addOpportunities, recentOpportunities, addStableSnapshots, recentStableSnapshots, cleanup, counts, close, pool, query: q
+    addOpportunities, recentOpportunities, addStableSnapshots, recentStableSnapshots, cleanup, counts, close, pool, query: q,
+    insertExecOp, updateExecOp, getExecOp, getExecOpByKey, listExecOps, putApproval, listApprovals, addAutobotEvent, listAutobotEvents, cleanup25
   };
 }
 

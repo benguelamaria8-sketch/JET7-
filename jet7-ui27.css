@@ -1,0 +1,23 @@
+/* JET7 2.7.0 — moeda de referência, BNA, pares, custos fiat, triangulares, Angola. Usa as variáveis do tema escuro existente. */
+.j27-dash { margin: 0 0 22px; }
+.j27-dash [hidden], #j27Dash[hidden] { display: none !important; }
+.j27-blk { margin: 8px 0 12px; min-width: 0; }
+.j27-ccy { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 10px; }
+.j27-ccy .chip[aria-pressed="true"] { border-color: var(--or, #ff5a1f); color: var(--or, #ff5a1f); background: rgba(255, 90, 31, .1); }
+.j27-warn { margin: 0 0 12px; padding: 10px 12px; border: 1px solid rgba(255, 194, 75, .45); border-left: 3px solid #ffc24b; border-radius: var(--r, 12px); background: rgba(255, 194, 75, .07); color: var(--ink, #f2f2f2); font: 500 12.5px/1.45 var(--sans); }
+.j27-tag--ind { color: #ffc24b; background: rgba(255, 194, 75, .08); }
+.j27-notes { margin: 4px 0 0; padding-left: 18px; color: var(--ink2, #a3a3a3); font-size: 12px; line-height: 1.45; }
+.j27-det { margin: 0 0 10px; border: 1px solid var(--line2, #2e2e2e); border-radius: var(--r, 12px); background: var(--card, #121212); padding: 8px 12px; }
+.j27-det > summary { cursor: pointer; font: 600 13px/1.6 var(--sans); color: var(--ink, #f2f2f2); list-style-position: inside; min-height: 32px; display: flex; align-items: center; gap: 6px; }
+.j27-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; max-width: 100%; }
+.j27-t { width: 100%; border-collapse: collapse; font: 500 12.5px/1.35 var(--sans); }
+.j27-t th { text-align: left; padding: 6px 8px; color: var(--ink3, #8c8c8c); font: 600 11px/1.3 var(--sans); letter-spacing: .05em; text-transform: uppercase; border-bottom: 1px solid var(--line2, #2e2e2e); white-space: nowrap; }
+.j27-t td { padding: 6px 8px; border-bottom: 1px solid var(--line, #1f1f1f); vertical-align: top; overflow-wrap: anywhere; }
+.j27-t td small { display: block; color: var(--ink3, #8c8c8c); font-size: 11px; }
+.j27-t td.n { text-align: right; font-family: var(--mono); white-space: nowrap; }
+.j27-ok { color: var(--gr, #22e07a); font-weight: 700; }
+.j27-in { color: #ffc24b; }
+.j27-no { color: #ff8a5d; }
+.j27-nv { color: var(--ink3, #8c8c8c); }
+.j27-t a { color: var(--or, #ff5a1f); }
+@media (max-width: 560px) { .j27-t { font-size: 12px; } .j27-t th, .j27-t td { padding: 5px 6px; } }

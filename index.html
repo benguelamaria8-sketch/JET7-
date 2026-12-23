@@ -806,6 +806,10 @@
       .x22-emg { border-color: #5a2020 !important; color: #ff9b9b !important; }
       @media (max-width: 560px) { .x22-grid { grid-template-columns: 1fr 1fr; } .x22-c .fig { font-size: 18px; } }
     </style>
+    <link rel="stylesheet" href="/jet7-ui24.css" />
+    <link rel="stylesheet" href="/jet7-ui25.css" />
+    <link rel="stylesheet" href="/jet7-ui26.css" />
+    <link rel="stylesheet" href="/jet7-ui27.css" />
   </head>
   <body>
     <div class="shell">
@@ -847,7 +851,13 @@
             </div>
           </div>
         </div>
+        <!-- 2.4.0: melhor rota agora (dados reais do scanner; etiqueta SIMULADO/REAL vinda do servidor) -->
+        <div class="j24-bar" id="j24Bar" role="status" aria-live="polite" hidden></div>
         <p class="x-dban" id="demoBan">Modo Demo — saldo virtual de US$ 1.375 em stablecoins, nenhuma ordem real</p>
+        <!-- 2.6.0: dashboard completo com dados do servidor (jet7-ui26.js, só dono) -->
+        <section id="painel26" class="j26-dash" aria-label="Dashboard completo"><div id="j26Dash" hidden></div></section>
+        <!-- 2.7.0: moeda de referência AOA/USD/EUR, indicadores BNA, pares por corretora, custos fiat, triangulares, Angola (jet7-ui27.js, só dono) -->
+        <section id="painel27" class="j27-dash" aria-label="Moeda de referência e Angola"><div id="j27Dash" hidden></div></section>
         <!-- 2.2.0: EXECUTIVE DASHBOARD + secções da Fase 2 (acrescentado; o painel existente fica igual) -->
         <section id="x22" class="x22" aria-labelledby="h-x22">
           <div class="shead"><h2 class="num" id="h-x22"><i>★</i> executive dashboard</h2><span class="x-bd x-bd--na" id="x22Bd">INDISPONÍVEL</span><button class="chip" type="button" id="x22Refresh">Atualizar</button></div>
@@ -1010,6 +1020,8 @@
           <div class="x-exg" id="exchanges"></div>
         </section>
 
+        <!-- 2.6.0: livro de ofertas e mercado spot SÓ DE LEITURA + simulação de compra/venda (jet7-ui26.js, só dono) -->
+        <section id="livro" class="j26-spot" aria-label="Livro de ofertas e spot"><div id="j26Spot" hidden></div></section>
         <section id="monitor" aria-labelledby="h-mon">
           <div class="shead">
             <div class="x-sh">
@@ -1054,6 +1066,13 @@
               <span class="tag" title="Só corretoras centralizadas (CEX)">Só CEX</span>
             </div>
           </div>
+          <!-- 2.4.0: oportunidades do servidor com risco automático, filtros e estado executável/bloqueada (jet7-ui24.js) -->
+          <article class="card j24-ops" id="j24Ops" hidden>
+            <h3>Rotas do servidor · risco e estado <span id="j24Lbl"></span> <button class="chip" type="button" data-j24="refresh">Atualizar</button></h3>
+            <p class="j24-sub" id="j24Info">—</p>
+            <div class="j24-f" id="j24F" role="group" aria-label="Filtros das rotas do servidor"></div>
+            <div class="j24-tw"><table class="j24-t"><thead><tr><th scope="col">Rota</th><th scope="col" class="n">Taxas (USDT)</th><th scope="col" class="n">Líquido (USDT)</th><th scope="col" class="n">%</th><th scope="col" class="n">Volume (USDT)</th><th scope="col" class="n">Slippage</th><th scope="col" class="n">Tempo</th><th scope="col">Risco</th><th scope="col">Estado</th></tr></thead><tbody id="j24Body"></tbody></table></div>
+          </article>
           <div class="ctl">
             <div class="chips" id="filters" role="group" aria-label="Filtro de rotas"></div>
           </div>
@@ -1062,6 +1081,8 @@
 
         <section id="autobot" aria-labelledby="h-autobot">
           <div class="shead"><h2 class="num" id="h-autobot"><i>04</i> modo autônomo <span class="x-bd x-bd--sim" data-bd="autobot">SIMULADO</span></h2><span class="tag" id="botTag">● INATIVO</span></div>
+          <!-- 2.5.0: Autobot com 3 modos (monitorização / semiautomático / automático), aprovações, critérios, atividade e histórico (jet7-ui25.js, só dono) -->
+          <article class="card j25-ab" id="j25Ab" hidden></article>
           <article class="card x-auto" id="botCard">
             <div class="x-auh">
               <div>
@@ -1117,6 +1138,8 @@
           <div class="shead"><h2 class="num" id="h-analytics"><i>05</i><span>sua <em>performance</em></span> <span class="x-bd x-bd--sim" data-bd="fixo-sim" title="Calculado com as operações da demonstração na página">SIMULADO</span></h2>
             <div class="chips x-seg" id="perChips" role="group" aria-label="Período"></div>
           </div>
+          <!-- 2.6.0: curva de lucro acumulado do servidor (REAL e SIMULADO separados) -->
+          <article class="card j26-perf" id="j26Perf" hidden></article>
           <div class="grid" id="kpis"></div>
           <div class="card">
             <div class="x-row"><span class="lbl">P&amp;L acumulado</span><span class="sub" id="pnlEnd"></span></div>
@@ -1131,6 +1154,8 @@
         </section>
         <section id="historico" aria-labelledby="h-hist">
           <div class="shead"><h2 class="num" id="h-hist"><i>06</i> histórico <span class="x-bd x-bd--sim" data-bd="hist">SIMULADO</span></h2><span class="lbl" id="histCount"></span></div>
+          <!-- 2.6.0: histórico do servidor com filtros, paginação, resumos e CSV (jet7-ui26.js, só dono) -->
+          <article class="card j26-hist" id="j26Hist" hidden></article>
           <div class="ctl" id="histCtl">
             <div class="chips" id="histF" role="group" aria-label="Filtrar operações"></div>
             <button class="btn btn--ghost x-btn" type="button" id="csvBtn">Exportar CSV</button>
@@ -1430,7 +1455,9 @@
         };
         var NAV = [
           { id: "estado", t: "Estado do sistema", i: "ad" },
+          { id: "painel26", t: "Dashboard", i: "an" },
           { id: "cotacoes", t: "Cotações", i: "cot", tab: "Cotações" },
+          { id: "livro", t: "Livro de ofertas", i: "cot" },
           { id: "monitor", t: "Monitor", i: "mo" },
           { id: "saldos", t: "Saldos & P&amp;L", i: "sa" },
           { id: "oportunidades", t: "Oportunidades", i: "op", n: 8, tab: "Rotas" },
@@ -1508,6 +1535,8 @@
         var xName = function (id) { if (id && typeof id === "object") id = id.id || id.exchange || id.name; var k = Object.keys(XID).filter(function (n) { return XID[n] === String(id).toLowerCase(); })[0]; return k || esc(id || "—"); };
         var live = function () { return REAL && SRV; };
         var numOr = function (v) { if (typeof v === "string" && v.trim() !== "") v = Number(v); return typeof v === "number" && isFinite(v) ? v : null; };
+        /* 2.4.0: modo cliente (sem token do dono, com sessão): o teste maker é só do dono (não existe /client/execute-maker) */
+        function cliOn() { return !$("srvTok").value.trim() && !!CLI.tok; }
         function api(method, path, body, ms) {
           ms = ms || 15000;
           var ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
@@ -1881,7 +1910,7 @@
                 " · Compra: " + q4(o.buyPrice) + " · Venda: " + q4(o.sellPrice) +
                 (o.maker && numOr(o.maker.netProfit) != null ? "<br>🕓 Maker (ordem limitada na " + esc(o.maker.side || "") + "): " + qMon(o.maker.netProfit, o.quote) + " (" + pctN(o.maker.netPct) + ")" + (o.maker.realistic ? "" : " · pouco realista agora") + " — só se alguém executar a ordem em até 60s" : ""),
               act: '<button class="btn" type="button" data-rexec="' + i + '">⚡ Executar</button>' +
-                (o.maker && numOr(o.maker.netProfit) != null ? '<button class="btn btn--ghost" type="button" data-rmaker="' + i + '" style="margin-top:8px">🕓 Testar maker</button>' : "")
+                (o.maker && numOr(o.maker.netProfit) != null && !cliOn() ? '<button class="btn btn--ghost" type="button" data-rmaker="' + i + '" style="margin-top:8px">🕓 Testar maker</button>' : "")
             });
           }).join("");
           $("routeCount").textContent = ROPS ? shown + " de " + all.length + " rotas" : "a carregar do servidor…";
@@ -1991,10 +2020,12 @@
         var liveCf = setInterval(renderConfirm, 2000);
         $("ops").addEventListener("click", function (e) {
           var mb = e.target.closest("[data-rmaker]");
-          if (mb && live() && ROPS) { var mo = ROPS[Number(mb.dataset.rmaker)]; if (mo) runReal(mo, numOr(mo.amount) || 0, "MANUAL", null, true); return; }
+          if (mb && live() && ROPS) { if (cliOn()) { toast("O teste maker é só para o dono do servidor."); return; } var mo = ROPS[Number(mb.dataset.rmaker)]; if (mo) runReal(mo, numOr(mo.amount) || 0, "MANUAL", null, true); return; }
           var rb = e.target.closest("[data-rexec]");
           if (rb && live() && ROPS) {
             var o = ROPS[Number(rb.dataset.rexec)]; if (!o) return;
+            /* 2.5.0: dono → janela de confirmação completa + execução com 10 etapas reais vindas do servidor (jet7-ui25.js) */
+            if (window.JET7_UI25 && $("srvTok").value.trim() && window.JET7_UI25.confirm(o)) return;
             cur = { real: true, o: o };
             $("cfValor").value = numOr(o.amount) != null ? o.amount : "";
             renderConfirm();
@@ -3293,5 +3324,9 @@
         window.addEventListener("appinstalled", function () { deferred = null; if (btn) btn.hidden = true; });
       })();
     </script>
+    <script src="/jet7-ui24.js" defer></script>
+    <script src="/jet7-ui25.js" defer></script>
+    <script src="/jet7-ui26.js" defer></script>
+    <script src="/jet7-ui27.js" defer></script>
   </body>
 </html>

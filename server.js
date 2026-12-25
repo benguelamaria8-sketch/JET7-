@@ -62,7 +62,9 @@ const MIN_PROFIT_PCT = Number(process.env.MIN_PROFIT_PCT ?? 0.15);   // lucro l�
 const MAX_ORDER_QUOTE = Number(process.env.MAX_ORDER_QUOTE ?? 200);  // valor máximo por operação (na moeda de cotação)
 const DEFAULT_AMOUNT = Number(process.env.DEFAULT_AMOUNT ?? 50);     // quantidade base sugerida por oportunidade
 const MAX_ATTEMPTS = Number(process.env.MAX_ATTEMPTS ?? 3);
-const SYMBOLS_BASE = (process.env.SYMBOLS || 'USDC/USDT').split(',').map(s => s.trim()).filter(Boolean);
+// 2.7.2: SYMBOLS=none (ou off/nenhum) desliga os pares estáveis X/USDT; só ficam os pares fiat (ex.: USDT/BRL, USDC/BRL).
+const SYMBOLS_OFF = /^(none|off|nenhum)$/i.test(String(process.env.SYMBOLS || '').trim());
+const SYMBOLS_BASE = SYMBOLS_OFF ? [] : (process.env.SYMBOLS || 'USDC/USDT').split(',').map(s => s.trim()).filter(Boolean);
 // 2.7.0: + STABLE27_SYMBOLS cotados em USDT (USDS/USDT por omissão). Pares inexistentes/inativos são ignorados por supports().
 const SYMBOLS = pairs27.union(SYMBOLS_BASE, pairs27.cexStableSymbols(CFG27));
 const EXCHANGES = (process.env.EXCHANGES || 'binance,bybit,okx,kucoin,bitget,mexc,gate').split(',').map(s => s.trim()).filter(Boolean);
@@ -74,7 +76,7 @@ const BANK27 = fiat27.bankConfig(process.env, pairs27.union(['BRL', 'EUR', 'USD'
 const bank27Of = ccy => BANK27[ccy] || { pct: Number(process.env.FIAT_BANK_FEE_PCT ?? 0) || 0, fixed: 0, status: 'por confirmar', source: 'moeda sem configuração' };
 // percentagem efetiva para uma transferência de amountFiat (pct + fixo ÷ valor); fixo amortizado por invOps operações
 const bankPctEff27 = (ccy, amountFiat, invOps = 1) => { const b = bank27Of(ccy); return b.pct + (amountFiat > 0 ? (b.fixed / Math.max(1, invOps)) / amountFiat * 100 : 0); };
-const COINS = [...new Set(SYMBOLS.flatMap(s => s.split('/')))];
+const COINS = [...new Set([...SYMBOLS.flatMap(s => s.split('/')), 'USDC', 'USDT'])];   // 2.7.2: saldos USDT/USDC sempre lidos, mesmo sem pares estáveis
 // 2.4.0: CORS_ORIGINS (ou ALLOWED_ORIGINS) — por omissão só a própria origem do Render + mesma origem (já não é '*')
 const CORS_CFG = corsMod.parseOrigins(process.env);
 

@@ -177,6 +177,7 @@ function spotOpts(id) {
   // só mercado spot (evita carregar futuros e endpoints bloqueados por região)
   // 1.9.5: TODAS as corretoras só spot (a OKX carregava futuros+opções = milhares de mercados)
   const o = { defaultType: 'spot', fetchMarkets: { types: ['spot'] }, fetchMargins: false };
+  if (id === 'bitget' && process.env.BITGET_UTA !== 'false') o.uta = true; // 2.7.1: conta Bitget Unificada (UTA) usa endpoints v3
   if (id === 'binance') o.fetchCurrencies = false; // a lista completa de moedas da Binance (dezenas de MB) só é lida em networksOf, uma vez
   return o;
 }

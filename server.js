@@ -2261,6 +2261,7 @@ async function fiatTick() {
 const XFER_SIM = String(process.env.XFER_SIM ?? 'true').toLowerCase() !== 'false';
 const XFER_DELAY_SEC = Math.max(30, Number(process.env.XFER_DELAY_SEC ?? 300));
 const XFER_DEFAULT_FEE = Number(process.env.XFER_DEFAULT_FEE ?? 1);     // taxa de levantamento usada quando a corretora não devolve as redes
+const XFER_PIX_FIXED_BRL = Math.max(0, Number(process.env.XFER_PIX_FIXED_BRL ?? 10));   // 2.8.1: custo fixo do saque PIX (BRL) por ciclo, até haver a taxa real
 const XFER_MAX_PENDING = Math.max(1, Number(process.env.XFER_MAX_PENDING ?? 4));
 const xferPending = [], xferDone = [];
 async function xferStart(list, amt) {
@@ -2278,7 +2279,7 @@ async function xferStart(list, amt) {
     let wfee = XFER_DEFAULT_FEE, net = null;
     try { const [ca, cb] = await Promise.all([networksOf(o.buyExchange), networksOf(o.sellExchange)]); const n = commonNets(ca, cb, coin)[0]; if (n) { wfee = n.fee; net = n.network; } } catch (e) {}
     const estNet = (o.amount - wfee) * o.sellPrice * (1 - takerFee(client(o.sellExchange), o.symbol)) - cost;
-    if (estNet <= 0) continue;                                           // só inicia se, com a taxa inteira, ainda der lucro agora
+    if (estNet - (o.symbol.endsWith('/BRL') ? XFER_PIX_FIXED_BRL : 0) <= 0) continue;                                           // só inicia se, com a taxa inteira, ainda der lucro agora
     xferPending.push({ id: crypto.randomBytes(5).toString('hex'), symbol: o.symbol, buyExchange: o.buyExchange, sellExchange: o.sellExchange, amount: o.amount,
       buyPrice: o.buyPrice, buyFee: fa, cost, network: net, withdrawFee: wfee, feeSource: net ? 'rede real' : 'estimativa', expectedSell: o.sellPrice, estNetFiat: estNet, startedAt: Date.now(), arriveAt: Date.now() + XFER_DELAY_SEC * 1000 });
   }
@@ -2292,7 +2293,7 @@ async function xferResolve() {
       const qty = x.amount - x.withdrawFee, bk = await bookOf(x.sellExchange, x.symbol), v = core.vwap(bk && bk.bids, qty);
       if (!v) throw new Error('livro vazio na chegada');
       const fb = takerFee(client(x.sellExchange), x.symbol), received = qty * v.avg * (1 - fb);
-      const ccy = fiat27.fiatOf(x.symbol), bank = fiat27.bankCostFiat({ [ccy]: bank27Of(ccy) }, ccy, received, 1);
+      const ccy = fiat27.fiatOf(x.symbol), bank = fiat27.bankCostFiat({ [ccy]: bank27Of(ccy) }, ccy, received, 1) + (ccy === 'BRL' ? XFER_PIX_FIXED_BRL : 0);   // 2.8.1: taxa PIX fixa por saque (estimativa)
       const netFiat = received - bank - x.cost, netUsdt = netFiat / v.avg, netPct = netUsdt / x.amount * 100;
       const r = { ...x, sellPrice: v.avg, sellFee: fb, bankFiat: bank, netFiat: +netFiat.toFixed(4), netProfit: +netUsdt.toFixed(4), netPct: +netPct.toFixed(4),
         drift: +((v.avg / x.expectedSell - 1) * 100).toFixed(4), resolvedAt: now };
@@ -2305,7 +2306,7 @@ async function xferResolve() {
 }
 app.get('/api/xfer-sim', wrap(async (req, res) => {
   const ok = xferDone.filter(x => !x.error), sum = ok.reduce((a, x) => a + x.netProfit, 0);
-  res.json({ ok: true, simulation: true, enabled: XFER_SIM, delaySec: XFER_DELAY_SEC, realWithdrawals: false, pending: xferPending, done: xferDone.slice(0, Number(req.query.limit) || 30),
+  res.json({ ok: true, simulation: true, enabled: XFER_SIM, delaySec: XFER_DELAY_SEC, pixFixedBrl: XFER_PIX_FIXED_BRL, realWithdrawals: false, pending: xferPending, done: xferDone.slice(0, Number(req.query.limit) || 30),
     summary: { count: ok.length, positive: ok.filter(x => x.netProfit > 0).length, netUsdt: +sum.toFixed(4), avgPct: ok.length ? +(ok.reduce((a, x) => a + x.netPct, 0) / ok.length).toFixed(4) : null } });
 }));
 if (FIAT_ENABLED) setInterval(fiatTick, FIAT_SCAN_SEC * 1000);

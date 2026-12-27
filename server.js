@@ -2219,7 +2219,7 @@ async function fiatTick() {
   try {
     const amt = autobot.amount || DEFAULT_AMOUNT;
     const { list } = await scanFiat(amt), now = Date.now();
-    try { await xferResolve(); await xferStart(list, amt); } catch (e) {}   // 2.8.0 modo Arb Desk (simulação)
+    try { await xferResolve(); await xferStart(list, amt); } catch (e) {}   // 2.8.0 modo transferência do JET7 (simulação)
     // 2.1.0: a melhor rota por par que passe os filtros; a MESMA oportunidade (mesmo livro) só conta uma vez (SimDedupe)
     const done = new Set();
     for (const o of list) {
@@ -2254,14 +2254,14 @@ async function fiatTick() {
   finally { fiatBusy = false; }
 }
 
-// ---------- 2.8.0: MODO ARB DESK (só simulação) ----------
+// ---------- 2.8.0: MODO TRANSFERÊNCIA DO JET7 (só simulação) ----------
 // Ciclo sequencial: compra USDT com fiat na corretora mais barata → levanta USDT pela rede mais barata (BEP20 ≈0,01) →
 // espera XFER_DELAY_SEC → vende ao preço de CHEGADA no livro da outra corretora → fiat volta por PIX (custo bancário BRL).
 // Nunca levanta nem envia ordens: só regista type 'xfer_sim'. Taxa de levantamento por operação (não amortizada).
 const XFER_SIM = String(process.env.XFER_SIM ?? 'true').toLowerCase() !== 'false';
 const XFER_DELAY_SEC = Math.max(30, Number(process.env.XFER_DELAY_SEC ?? 300));
 const XFER_DEFAULT_FEE = Number(process.env.XFER_DEFAULT_FEE ?? 1);     // taxa de levantamento usada quando a corretora não devolve as redes
-const XFER_PIX_FIXED_BRL = Math.max(0, Number(process.env.XFER_PIX_FIXED_BRL ?? 10));   // 2.8.1: custo fixo do saque PIX (BRL) por ciclo, até haver a taxa real
+const XFER_PIX_FIXED_BRL = Math.max(0, Number(process.env.XFER_PIX_FIXED_BRL ?? 0));   // 2.8.1: custo fixo do saque PIX (BRL) por ciclo; PIX grátis por omissão
 const XFER_MAX_PENDING = Math.max(1, Number(process.env.XFER_MAX_PENDING ?? 4));
 const xferPending = [], xferDone = [];
 async function xferStart(list, amt) {
@@ -2300,7 +2300,7 @@ async function xferResolve() {
       xferDone.unshift(r); if (xferDone.length > 200) xferDone.pop();
       record({ source: 'xfer-sim', type: 'xfer_sim', mode: modeInfo().mode, status: 'dry_run', symbol: x.symbol, buyExchange: x.buyExchange, sellExchange: x.sellExchange, amount: x.amount,
         netProfit: r.netProfit, netPct: r.netPct, withdrawFee: x.withdrawFee, network: x.network, transferSec: XFER_DELAY_SEC, drift: r.drift,
-        message: `Arb Desk (sim): compra ${x.symbol.split('/')[0]} na ${x.buyExchange} a ${x.buyPrice.toFixed(4)}, envia por ${x.network || 'rede mais barata'} (taxa ${x.withdrawFee}), vende na ${x.sellExchange} a ${v.avg.toFixed(4)} após ${XFER_DELAY_SEC}s — líquido ${netPct.toFixed(3)}% (${netUsdt.toFixed(2)} USDT)` });
+        message: `JET7 transferência (sim): compra ${x.symbol.split('/')[0]} na ${x.buyExchange} a ${x.buyPrice.toFixed(4)}, envia por ${x.network || 'rede mais barata'} (taxa ${x.withdrawFee}), vende na ${x.sellExchange} a ${v.avg.toFixed(4)} após ${XFER_DELAY_SEC}s — líquido ${netPct.toFixed(3)}% (${netUsdt.toFixed(2)} USDT)` });
     } catch (e) { xferDone.unshift({ ...x, error: e.message.slice(0, 120), resolvedAt: now }); }
   }
 }
